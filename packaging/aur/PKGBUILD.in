@@ -11,8 +11,8 @@ depends=('bash' 'coreutils' 'util-linux' 'dbus' 'glib2' 'gtk3' 'gtk-layer-shell'
 provides=('mulsanne')
 conflicts=('mulsanne')
 options=('!strip' '!debug')
-source=("https://github.com/szpolny/mulsanne/releases/download/v${pkgver}/Mulsanne_${pkgver}_amd64.deb"
-        "LICENSE-${pkgver}::https://raw.githubusercontent.com/szpolny/mulsanne/v${pkgver}/LICENSE")
+source=("https://github.com/fstabber/mulsanne/releases/download/v${pkgver}/Mulsanne_${pkgver}_amd64.deb"
+        "LICENSE-${pkgver}::https://raw.githubusercontent.com/fstabber/mulsanne/v${pkgver}/LICENSE")
 noextract=("Mulsanne_${pkgver}_amd64.deb")
 sha256sums=('@DEB_SHA256@'
             '@LICENSE_SHA256@')

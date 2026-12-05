@@ -14,14 +14,14 @@ Add Mulsanne to your flake:
 
 ```nix
 inputs.mulsanne = {
-  url = "github:szpolny/mulsanne/release";
+  url = "github:fstabber/mulsanne/release";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
 
 The `release` tag always points at the latest release, so
 `nix flake update mulsanne` never pulls unreleased changes from `master`. To
-stay on one version, use a tag such as `github:szpolny/mulsanne/v1.2.0`.
+stay on one version, use a tag such as `github:fstabber/mulsanne/v1.2.0`.
 
 Then add the package to `environment.systemPackages` or `home.packages`:
 
@@ -71,9 +71,9 @@ then, use the Nix flake above, or build the package yourself from the AUR
 recipe in this repository (in bash or zsh):
 
 ```sh
-git clone --depth 1 https://github.com/szpolny/mulsanne
+git clone --depth 1 https://github.com/fstabber/mulsanne
 cd mulsanne/packaging/aur
-version=$(curl -fsSL https://api.github.com/repos/szpolny/mulsanne/releases/latest \
+version=$(curl -fsSL https://api.github.com/repos/fstabber/mulsanne/releases/latest \
   | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
 sed -e "s/@VERSION@/$version/" -e 's/@[A-Z_]*SHA256@/SKIP/' PKGBUILD.in > PKGBUILD
 makepkg -si
@@ -85,7 +85,7 @@ clone to install a new release.
 
 ## Manual install
 
-Each [release](https://github.com/szpolny/mulsanne/releases/latest) also has the
+Each [release](https://github.com/fstabber/mulsanne/releases/latest) also has the
 `.deb` and `.rpm` files, which you can install directly (for example,
 `sudo apt install ./Mulsanne_VERSION_amd64.deb`). These won't update
 automatically.

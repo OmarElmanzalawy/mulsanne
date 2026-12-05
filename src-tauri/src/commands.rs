@@ -73,7 +73,7 @@ pub async fn latest_release() -> Result<LatestRelease, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let text = client
-        .get("https://api.github.com/repos/szpolny/mulsanne/releases/latest")
+        .get("https://api.github.com/repos/fstabber/mulsanne/releases/latest")
         .header("Accept", "application/vnd.github+json")
         .send()
         .await

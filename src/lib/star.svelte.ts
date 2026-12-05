@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { config, saveConfig } from "./config.svelte";
 
-export const REPO_URL = "https://github.com/szpolny/mulsanne";
+export const REPO_URL = "https://github.com/fstabber/mulsanne";
 
 /** Give people half an hour with the companion before asking. */
 const USAGE_BEFORE_PROMPT_MS = 30 * 60 * 1000;

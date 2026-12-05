@@ -5,24 +5,24 @@ Outlines are drawn in a 100-unit box. Those marked OpenStreetMap were traced fro
 | Track | Source |
 | --- | --- |
 | `le-mans` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL |
-| `spa` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `monza` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `fuji` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL, via [Outlap](https://github.com/szpolny/outlap) |
-| `bahrain` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
+| `spa` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `monza` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `fuji` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL, via [Outlap](https://github.com/fstabber/outlap) |
+| `bahrain` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
 | `bahrain-outer` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL |
 | `bahrain-endurance` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL |
 | `bahrain-paddock` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL |
-| `portimao` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `sebring` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL, via [Outlap](https://github.com/szpolny/outlap) |
-| `imola` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `interlagos` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `lusail` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `cota` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
+| `portimao` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `sebring` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL, via [Outlap](https://github.com/fstabber/outlap) |
+| `imola` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `interlagos` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `lusail` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `cota` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
 | `cota-national` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL |
-| `paul-ricard` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `silverstone` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `barcelona` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/szpolny/outlap) |
-| `laguna-seca` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL, via [Outlap](https://github.com/szpolny/outlap) |
+| `paul-ricard` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `silverstone` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `barcelona` | [f1-circuits](https://github.com/bacinger/f1-circuits) by Tomislav Bacinger, MIT License, via [Outlap](https://github.com/fstabber/outlap) |
+| `laguna-seca` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL, via [Outlap](https://github.com/fstabber/outlap) |
 | `road-america` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL |
 
 ## f1-circuits licence

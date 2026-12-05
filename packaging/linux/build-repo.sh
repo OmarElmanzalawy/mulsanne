@@ -63,5 +63,5 @@ cat > "$out/index.html" <<EOF
 <meta charset="utf-8">
 <title>Mulsanne Linux packages</title>
 <p>Package repositories for <a href="https://mulsanne.xyz">Mulsanne</a>.
-See the <a href="https://github.com/szpolny/mulsanne/blob/master/docs/linux.md">Linux installation guide</a>.</p>
+See the <a href="https://github.com/fstabber/mulsanne/blob/master/docs/linux.md">Linux installation guide</a>.</p>
 EOF

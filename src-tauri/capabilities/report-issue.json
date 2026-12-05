@@ -7,7 +7,7 @@
     {
       "identifier": "opener:allow-open-url",
       "allow": [
-        { "url": "https://github.com/szpolny/mulsanne/issues/new/choose" }
+        { "url": "https://github.com/fstabber/mulsanne/issues/new/choose" }
       ]
     }
   ]

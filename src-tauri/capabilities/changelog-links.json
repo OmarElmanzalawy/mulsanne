@@ -7,8 +7,8 @@
     {
       "identifier": "opener:allow-open-url",
       "allow": [
-        { "url": "https://github.com/szpolny/mulsanne/issues/*" },
-        { "url": "https://github.com/szpolny/mulsanne/pull/*" }
+        { "url": "https://github.com/fstabber/mulsanne/issues/*" },
+        { "url": "https://github.com/fstabber/mulsanne/pull/*" }
       ]
     }
   ]

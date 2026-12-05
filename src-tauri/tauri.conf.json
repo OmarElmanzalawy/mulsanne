@@ -30,7 +30,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ2NzdBQjY2MDFEMDNBMTEKUldRUk90QUJacXQzUnExWkxnUmNFSFlOakRqdGVKSTFna1FXYzY5eFV4alpRcmtIUW1qVlJtOFAK",
-      "endpoints": ["https://github.com/szpolny/lm-overlay/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/fstabber/lm-overlay/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
   },

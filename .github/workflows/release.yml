@@ -22,7 +22,7 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # Nix flake users follow `github:szpolny/mulsanne/release`, a tag that always
+  # Nix flake users follow `github:fstabber/mulsanne/release`, a tag that always
   # points at the latest release commit, so `nix flake update` never picks up
   # unreleased changes from master.
   release-tag:

@@ -43,7 +43,7 @@
     }
   }
   let reportIssueError = $state(false);
-  const ISSUE_URL = "https://github.com/szpolny/mulsanne/issues/new/choose";
+  const ISSUE_URL = "https://github.com/fstabber/mulsanne/issues/new/choose";
 
   async function reportIssue(event: MouseEvent) {
     if (!("__TAURI_INTERNALS__" in window)) return;
