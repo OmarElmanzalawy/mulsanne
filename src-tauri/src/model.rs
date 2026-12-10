@@ -284,6 +284,51 @@ pub struct Vehicle {
     pub tyre_laps: i32,
     /// Remaining virtual energy 0..1, if the car uses it and the game shares it.
     pub virtual_energy: Option<f64>,
+    /// Who drives the car: you, the AI, or another player.
+    pub driver_kind: DriverKind,
+    /// S1, S2, S3 of the last completed lap (`None` where there is no time).
+    pub last_sectors: [Option<f64>; 3],
+    /// S1, S2, S3 of the car's best lap this session.
+    pub best_lap_sectors: [Option<f64>; 3],
+    /// Sectors already completed on the lap in progress (S3 is always `None`).
+    pub current_sectors: [Option<f64>; 3],
+    /// Steam account of the driver, 0 for AI. Used only to tell humans from
+    /// AI, so it never leaves the app.
+    #[serde(skip)]
+    pub steam_id: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DriverKind {
+    /// Your car.
+    Player,
+    /// Driven by the game's AI.
+    Ai,
+    /// Another player.
+    Human,
+    /// Can't tell, e.g. an online car whose Steam account the game didn't share.
+    #[default]
+    Unknown,
+}
+
+impl DriverKind {
+    /// From the game's `mControl` (-1 nobody, 0 local player, 1 local AI,
+    /// 2 remote, 3 replay) and the driver's Steam ID.
+    ///
+    /// A remote car is someone else's computer, which may be a player or AI run
+    /// by the server. Only players have a Steam ID, so a remote car with one is
+    /// a human; without one we don't guess. (Checked against a real online
+    /// session in Phase 5.2.)
+    pub fn from_scoring(is_player: bool, control: i8, steam_id: u64) -> Self {
+        match control {
+            _ if is_player => Self::Player,
+            0 => Self::Player,
+            1 => Self::Ai,
+            2 if steam_id != 0 => Self::Human,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

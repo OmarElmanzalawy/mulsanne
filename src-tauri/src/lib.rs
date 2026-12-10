@@ -17,6 +17,7 @@ pub mod results;
 #[cfg(test)]
 mod results_e2e;
 pub mod schedule;
+pub mod sectors;
 mod shortcuts;
 
 use std::path::PathBuf;

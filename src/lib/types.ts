@@ -197,7 +197,20 @@ export interface Vehicle {
   tyreLaps: number;
   /** Remaining virtual energy 0..1, null when the car has none or it is unknown. */
   virtualEnergy: number | null;
+  /** Who drives the car. "unknown": an online car the game gave no Steam account for. */
+  driverKind: DriverKind;
+  /** S1, S2, S3 of the last completed lap; null where there is no time. */
+  lastSectors: Sectors;
+  /** S1, S2, S3 of the car's best lap this session. */
+  bestLapSectors: Sectors;
+  /** Sectors completed on the lap in progress; S3 is always null. */
+  currentSectors: Sectors;
 }
+
+export type DriverKind = "player" | "ai" | "human" | "unknown";
+
+/** S1, S2, S3 in seconds; null where there is no time. */
+export type Sectors = [number | null, number | null, number | null];
 
 export interface Timing {
   currentLapTime: number;

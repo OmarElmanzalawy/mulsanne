@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use layout::{cstr, read_at, ScoringInfo, TelemInfo, VehicleScoring};
 
-use crate::model::{Player, Session, SessionKind, Snapshot, Source, Vehicle, Weather, Wheel};
+use crate::model::{DriverKind, Player, Session, SessionKind, Snapshot, Source, Vehicle, Weather, Wheel};
+use crate::sectors;
 
 const KELVIN: f64 = 273.15;
 const G: f64 = 9.80665;
@@ -133,6 +134,15 @@ fn sector_yellow(raw: [i8; 3]) -> [bool; 3] {
     [yellow(raw[1]), yellow(raw[2]), yellow(raw[0])]
 }
 
+/// The game numbers sectors 1, 2, 0 (0 = the last one); we use 1, 2, 3.
+fn sector_number(raw: i8) -> u8 {
+    match raw {
+        1 => 1,
+        2 => 2,
+        _ => 3,
+    }
+}
+
 fn parse_vehicle(v: &VehicleScoring) -> Vehicle {
     let pos = v.pos;
     Vehicle {
@@ -147,11 +157,7 @@ fn parse_vehicle(v: &VehicleScoring) -> Vehicle {
         is_player: v.is_player != 0,
         total_laps: v.total_laps,
         lap_dist: v.lap_dist,
-        sector: match v.sector {
-            1 => 1,
-            2 => 2,
-            _ => 3,
-        },
+        sector: sector_number(v.sector),
         best_lap: v.best_lap_time,
         last_lap: v.last_lap_time,
         best_s1: v.best_sector1,
@@ -178,6 +184,15 @@ fn parse_vehicle(v: &VehicleScoring) -> Vehicle {
         speed: mag(v.local_vel),
         pos: [pos.x, pos.y, pos.z],
         number: car_number(&cstr(&v.vehicle_name)),
+        driver_kind: DriverKind::from_scoring(v.is_player != 0, v.control, v.steam_id),
+        last_sectors: sectors::split(v.last_sector1, v.last_sector2, v.last_lap_time),
+        best_lap_sectors: sectors::split(
+            v.best_lap_sector1 as f64,
+            v.best_lap_sector2 as f64,
+            v.best_lap_time,
+        ),
+        current_sectors: sectors::current(v.cur_sector1, v.cur_sector2, sector_number(v.sector)),
+        steam_id: v.steam_id,
         ..Default::default()
     }
 }
@@ -374,5 +389,90 @@ mod tests {
     #[test]
     fn falls_back_to_the_axle_name_for_an_unknown_type() {
         assert_eq!(compounds([9, 1, 1, 1]), ["Hard", "Medium", "Medium", "Medium"]);
+    }
+
+    use super::layout::{read_at, VehicleScoring};
+    use crate::model::DriverKind;
+
+    /// A scoring entry with every field zero, as the game sends for an empty slot.
+    fn blank() -> VehicleScoring {
+        read_at(&vec![0u8; std::mem::size_of::<VehicleScoring>()], 0)
+    }
+
+    fn near(a: Option<f64>, b: f64) -> bool {
+        a.is_some_and(|a| (a - b).abs() < 1e-3)
+    }
+
+    #[test]
+    fn reads_every_cars_sectors_from_the_game() {
+        let mut v = blank();
+        // Last lap: S1 30.0, S2 40.0, S3 30.0 (the game sends S1+S2 as "sector 2").
+        v.last_sector1 = 30.0;
+        v.last_sector2 = 70.0;
+        v.last_lap_time = 100.0;
+        // Best lap: S1 29.5, S2 39.5, S3 29.5.
+        v.best_lap_sector1 = 29.5;
+        v.best_lap_sector2 = 69.0;
+        v.best_lap_time = 98.5;
+        // On a new lap, in sector 3 (the game calls it 0), with S1 and S2 done.
+        v.sector = 0;
+        v.cur_sector1 = 31.0;
+        v.cur_sector2 = 72.0;
+
+        let car = super::parse_vehicle(&v);
+        let [s1, s2, s3] = car.last_sectors;
+        assert!(near(s1, 30.0) && near(s2, 40.0) && near(s3, 30.0), "last: {:?}", car.last_sectors);
+        let [s1, s2, s3] = car.best_lap_sectors;
+        assert!(near(s1, 29.5) && near(s2, 39.5) && near(s3, 29.5), "best: {:?}", car.best_lap_sectors);
+        let [s1, s2, s3] = car.current_sectors;
+        assert!(near(s1, 31.0) && near(s2, 41.0) && s3.is_none(), "current: {:?}", car.current_sectors);
+        assert_eq!(car.sector, 3);
+    }
+
+    #[test]
+    fn a_car_without_laps_has_no_sector_times() {
+        let mut v = blank();
+        // The game sends -1 for times that don't exist yet. (The struct is
+        // packed like the game's memory, so each field is set directly.)
+        v.last_sector1 = -1.0;
+        v.last_sector2 = -1.0;
+        v.last_lap_time = -1.0;
+        v.best_lap_time = -1.0;
+        let car = super::parse_vehicle(&v);
+        assert_eq!(car.last_sectors, [None, None, None]);
+        assert_eq!(car.best_lap_sectors, [None, None, None]);
+        assert_eq!(car.current_sectors, [None, None, None]);
+    }
+
+    #[test]
+    fn tells_you_ai_and_other_players_apart() {
+        let kind = |is_player: bool, control: i8, steam_id: u64| {
+            let mut v = blank();
+            v.is_player = is_player as u8;
+            v.control = control;
+            v.steam_id = steam_id;
+            super::parse_vehicle(&v).driver_kind
+        };
+        assert_eq!(kind(true, 0, 765), DriverKind::Player);
+        // Your car stays yours while the AI drives it (e.g. into the pits).
+        assert_eq!(kind(true, 1, 765), DriverKind::Player);
+        assert_eq!(kind(false, 1, 0), DriverKind::Ai);
+        assert_eq!(kind(false, 2, 76561198000000000), DriverKind::Human);
+        // Online car without a Steam account: could be server AI, so no guess.
+        assert_eq!(kind(false, 2, 0), DriverKind::Unknown);
+        // Replays and empty slots.
+        assert_eq!(kind(false, 3, 0), DriverKind::Unknown);
+        assert_eq!(kind(false, -1, 0), DriverKind::Unknown);
+    }
+
+    #[test]
+    fn steam_ids_stay_inside_the_app() {
+        let mut v = blank();
+        v.control = 2;
+        v.steam_id = 76561198000000000;
+        let json = serde_json::to_value(super::parse_vehicle(&v)).unwrap();
+        assert!(json.get("steamId").is_none());
+        assert_eq!(json["driverKind"], "human");
+        assert_eq!(json["lastSectors"], serde_json::json!([null, null, null]));
     }
 }
