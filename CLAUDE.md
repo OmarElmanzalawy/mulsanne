@@ -72,7 +72,7 @@ Baseline (unchanged code, 2026-12-10):
 - [x] Phase 1: sector data and driver kind — 1.1 (`sectors.rs`, `DriverKind`), 1.2 (demo `SplitClock`, mixed field), 1.3 (`SectorTracker` in `Shared.sectors`)
 - [ ] Phase 2: engineer server
   - [x] 2.1 axum server in `src-tauri/src/engineer/` (127.0.0.1:7878, fresh token per start, `?t=` or 401, `/health`); `EngineerShare` in `AppState`. Temporary dev hook: dev build + env `MULSANNE_ENGINEER=1` starts it and prints the URL
-  - [ ] 2.2 WebSocket fast/slow streams
+  - [x] 2.2 `/ws` streams built in `engineer/stream.rs`: `fast` (15/s, `player` + `timing`) and `slow` (2/s, session, field, strategy, `sectors` with new laps per viewer). Car/lap lists are tables `{fields, rows}`. Stopping closes open streams (close code 4000). Temporary `/raw` page shows the stream
   - [ ] 2.3 history endpoints
 - [ ] Phase 3: engineer web page (3.1–3.4)
 - [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)

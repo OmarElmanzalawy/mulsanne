@@ -8,12 +8,16 @@
 //! separate from the mulsanne.xyz live share in `live_share.rs`.
 
 mod server;
+pub mod stream;
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
+
+use crate::engine::Shared;
 
 /// The port the server listens on.
 pub const PORT: u16 = 7878;
@@ -39,14 +43,15 @@ pub struct EngineerShare {
 
 impl EngineerShare {
     /// Starts the server on `port` with a new token, stopping any running one first.
-    pub async fn start(&self, port: u16) -> Result<EngineerStatus, String> {
+    /// It streams what `shared` holds.
+    pub async fn start(&self, port: u16, shared: Arc<Shared>) -> Result<EngineerStatus, String> {
         let mut running = self.running.lock().await;
         if let Some((old, _)) = running.take() {
             old.stop().await;
         }
         let token = new_token()?;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let server = server::serve(addr, server::Ctx::new(&token))
+        let server = server::serve(addr, &token, shared)
             .await
             .map_err(|e| format!("Couldn't open port {port} for the engineer dashboard: {e}"))?;
         let port = server.addr.port();
@@ -77,8 +82,12 @@ pub fn new_token() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
+    use tokio_tungstenite::tungstenite::Message;
 
     /// Sends a plain HTTP GET and returns the status code and body.
     async fn get(port: u16, path: &str) -> std::io::Result<(u16, String)> {
@@ -93,6 +102,10 @@ mod tests {
         Ok((code, body))
     }
 
+    fn shared() -> Arc<Shared> {
+        Arc::new(Shared::new())
+    }
+
     #[test]
     fn tokens_are_long_url_safe_and_different_each_time() {
         let a = new_token().unwrap();
@@ -105,7 +118,7 @@ mod tests {
     #[tokio::test]
     async fn answers_only_with_the_right_token() {
         let share = EngineerShare::default();
-        let s = share.start(0).await.unwrap();
+        let s = share.start(0, shared()).await.unwrap();
         let token = &s.token;
 
         assert_eq!(get(s.port, "/health").await.unwrap().0, 401, "no token");
@@ -122,7 +135,7 @@ mod tests {
     #[tokio::test]
     async fn listens_on_this_pc_only() {
         let share = EngineerShare::default();
-        let s = share.start(0).await.unwrap();
+        let s = share.start(0, shared()).await.unwrap();
         let addr = share.running.lock().await.as_ref().unwrap().0.addr;
         assert!(addr.ip().is_loopback(), "{addr}");
         assert_eq!(s.local_url, format!("http://127.0.0.1:{}", s.port));
@@ -132,13 +145,13 @@ mod tests {
     #[tokio::test]
     async fn a_restart_makes_the_old_link_stop_working() {
         let share = EngineerShare::default();
-        let first = share.start(0).await.unwrap();
+        let first = share.start(0, shared()).await.unwrap();
         share.stop().await;
         assert!(share.status().await.is_none());
         assert!(get(first.port, "/health").await.is_err(), "nothing listens after a stop");
 
         // Same port, new token.
-        let second = share.start(first.port).await.unwrap();
+        let second = share.start(first.port, shared()).await.unwrap();
         assert_eq!(second.port, first.port);
         assert_ne!(second.token, first.token);
         assert_eq!(get(second.port, &format!("/health?t={}", first.token)).await.unwrap().0, 401);
@@ -149,8 +162,8 @@ mod tests {
     #[tokio::test]
     async fn starting_again_replaces_the_running_server() {
         let share = EngineerShare::default();
-        let first = share.start(0).await.unwrap();
-        let second = share.start(0).await.unwrap();
+        let first = share.start(0, shared()).await.unwrap();
+        let second = share.start(0, shared()).await.unwrap();
         assert_eq!(share.status().await, Some(second.clone()));
         if first.port != second.port {
             assert!(get(first.port, "/health").await.is_err(), "the first server is gone");
@@ -159,11 +172,95 @@ mod tests {
         share.stop().await;
     }
 
+    type Client = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+    async fn connect(port: u16, token: &str) -> Result<Client, tokio_tungstenite::tungstenite::Error> {
+        let url = format!("ws://127.0.0.1:{port}/ws?t={token}");
+        tokio_tungstenite::connect_async(url).await.map(|(client, _)| client)
+    }
+
+    /// Feeds demo frames into `shared` at 60 Hz, as the engine does.
+    fn feed_demo(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut sim = crate::demo::DemoSim::new();
+            let mut tick = tokio::time::interval(Duration::from_millis(16));
+            for frame in 1.. {
+                tick.tick().await;
+                let mut snap = sim.step(0.016);
+                // The engine numbers frames; the simulator alone doesn't.
+                snap.frame = frame;
+                shared.sectors.write().unwrap().update(&snap);
+                *shared.latest.write().unwrap() = snap;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn streams_fast_and_slow_messages_at_their_rates() {
+        let shared = shared();
+        let feeder = feed_demo(shared.clone());
+        let share = EngineerShare::default();
+        let s = share.start(0, shared).await.unwrap();
+        let mut ws = connect(s.port, &s.token).await.unwrap();
+
+        let mut kinds = Vec::new();
+        let until = tokio::time::Instant::now() + Duration::from_secs(2);
+        while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(until, ws.next()).await {
+            if let Message::Text(text) = msg {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                kinds.push(v["type"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(kinds.first().map(String::as_str), Some("slow"), "the field comes first");
+        let fast = kinds.iter().filter(|k| *k == "fast").count();
+        let slow = kinds.iter().filter(|k| *k == "slow").count();
+        // 2 seconds at 15 and 2 a second, with room for a busy machine.
+        assert!((20..=32).contains(&fast), "{fast} fast messages");
+        assert!((3..=6).contains(&slow), "{slow} slow messages");
+        feeder.abort();
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_stream_needs_the_token() {
+        let share = EngineerShare::default();
+        let s = share.start(0, shared()).await.unwrap();
+        let err = connect(s.port, "wrong").await.unwrap_err();
+        assert!(err.to_string().contains("401"), "{err}");
+        assert!(connect(s.port, &s.token).await.is_ok());
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn stopping_the_share_closes_open_streams() {
+        let shared = shared();
+        let feeder = feed_demo(shared.clone());
+        let share = EngineerShare::default();
+        let s = share.start(0, shared).await.unwrap();
+        let mut ws = connect(s.port, &s.token).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+
+        let started = std::time::Instant::now();
+        share.stop().await;
+        assert!(started.elapsed() < Duration::from_secs(1), "stop waited {:?}", started.elapsed());
+
+        // The viewer is told the share ended, then the stream ends.
+        let mut code = None;
+        while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            if let Message::Close(frame) = msg {
+                code = frame.map(|f| u16::from(f.code));
+                break;
+            }
+        }
+        assert_eq!(code, Some(server::CLOSE_SHARE_ENDED));
+        feeder.abort();
+    }
+
     #[tokio::test]
     async fn a_taken_port_gives_a_clear_error() {
         let busy = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = busy.local_addr().unwrap().port();
-        let err = EngineerShare::default().start(port).await.unwrap_err();
+        let err = EngineerShare::default().start(port, shared()).await.unwrap_err();
         assert!(err.contains(&format!("port {port}")), "{err}");
     }
 }

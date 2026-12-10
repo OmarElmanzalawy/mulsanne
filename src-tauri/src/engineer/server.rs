@@ -5,34 +5,41 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
+
+use super::stream::{self, Cursor};
+use crate::engine::Shared;
 
 /// How long a stop waits for open requests to finish before cutting them off.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// Close code a viewer gets when the share stops (4000–4999 are free for apps to use).
+pub(crate) const CLOSE_SHARE_ENDED: u16 = 4000;
 
 /// What every request handler can see.
 #[derive(Clone)]
-pub(crate) struct Ctx {
+struct Ctx {
     token: Arc<str>,
+    shared: Arc<Shared>,
+    /// Turns true when the share stops; open streams watch it.
+    stopping: watch::Receiver<bool>,
 }
 
-impl Ctx {
-    pub(crate) fn new(token: &str) -> Self {
-        Self { token: token.into() }
-    }
-}
-
-pub(crate) fn router(ctx: Ctx) -> Router {
+fn router(ctx: Ctx) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/ws", get(ws))
+        // Temporary (Phase 2.2): prints the stream, until the real page exists.
+        .route("/raw", get(|| async { Html(RAW_PAGE) }))
         // Applies to every path, unknown ones included, so nothing answers without the token.
         .layer(middleware::from_fn_with_state(ctx.clone(), require_token))
         .with_state(ctx)
@@ -41,6 +48,105 @@ pub(crate) fn router(ctx: Ctx) -> Router {
 async fn health() -> &'static str {
     "ok"
 }
+
+async fn ws(State(ctx): State<Ctx>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| stream_to(socket, ctx.shared, ctx.stopping))
+}
+
+/// Sends one viewer fast and slow messages until they leave or the share stops.
+async fn stream_to(mut socket: WebSocket, shared: Arc<Shared>, mut stopping: watch::Receiver<bool>) {
+    let mut fast = tokio::time::interval(Duration::from_secs(1) / stream::FAST_HZ);
+    let mut slow = tokio::time::interval(Duration::from_secs(1) / stream::SLOW_HZ);
+    fast.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    slow.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut cursor = Cursor::default();
+    let mut last_fast = None;
+    loop {
+        // `biased` checks the arms in order, so a new viewer gets the field before the car.
+        let msg = tokio::select! {
+            biased;
+            // An open stream outlives the server that accepted it, so it watches for the stop itself.
+            _ = stopping.changed() => {
+                let frame = CloseFrame { code: CLOSE_SHARE_ENDED, reason: "The share has ended.".into() };
+                let _ = socket.send(Message::Close(Some(frame))).await;
+                return;
+            }
+            _ = slow.tick() => Some(slow_message(&shared, &mut cursor)),
+            _ = fast.tick() => fast_message(&shared, &mut last_fast),
+            incoming = socket.recv() => match incoming {
+                // The page sends nothing; anything else means it left.
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Text(_) | Message::Binary(_))) => None,
+                _ => return,
+            },
+        };
+        if let Some(text) = msg {
+            if socket.send(Message::Text(text.into())).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn slow_message(shared: &Shared, cursor: &mut Cursor) -> String {
+    let snap = shared.latest.read().unwrap_or_else(|e| e.into_inner());
+    let sectors = shared.sectors.read().unwrap_or_else(|e| e.into_inner());
+    stream::slow(&snap, &sectors, cursor).to_string()
+}
+
+/// `None` when the game hasn't produced a new frame since the last one sent (paused or closed).
+fn fast_message(shared: &Shared, last: &mut Option<u64>) -> Option<String> {
+    let snap = shared.latest.read().unwrap_or_else(|e| e.into_inner());
+    if *last == Some(snap.frame) {
+        return None;
+    }
+    *last = Some(snap.frame);
+    Some(stream::fast(&snap).to_string())
+}
+
+/// Shows the raw stream, for checking it by eye.
+const RAW_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>Mulsanne engineer stream</title>
+<style>
+  body { font: 13px/1.4 ui-monospace, Consolas, monospace; background: #111; color: #ddd; margin: 16px; }
+  h2 { font-size: 14px; margin: 16px 0 4px; color: #9cf; }
+  pre { background: #1b1b1f; padding: 8px; max-height: 40vh; overflow: auto; white-space: pre-wrap; }
+  #status { color: #fc6; }
+</style>
+<div id="status">connecting…</div>
+<h2>Counts</h2><pre id="counts"></pre>
+<h2>Latest fast message</h2><pre id="fast"></pre>
+<h2>Latest slow message (first 2 vehicles, first 3 sector cars)</h2><pre id="slow"></pre>
+<h2>Completed laps received (newest first)</h2><pre id="rows"></pre>
+<script>
+  const t = new URLSearchParams(location.search).get("t") || "";
+  const ws = new WebSocket(`ws://${location.host}/ws?t=${encodeURIComponent(t)}`);
+  const n = { fast: 0, slow: 0 }, last = { fast: 0, slow: 0 }, start = Date.now();
+  let rows = [];
+  const $ = (id) => document.getElementById(id);
+  // Lists of cars and laps arrive as { fields, rows }.
+  const untable = (t) => t.rows.map((r) => Object.fromEntries(t.fields.map((f, i) => [f, r[i]])));
+  ws.onopen = () => $("status").textContent = "live";
+  ws.onclose = () => $("status").textContent = "closed (wrong token, or the server stopped)";
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    n[m.type]++; last[m.type] = e.data.length;
+    if (m.type === "fast") $("fast").textContent = JSON.stringify(m, null, 1);
+    else {
+      if (m.sectors.reset) rows = [];
+      rows.push(...untable(m.sectors.laps));
+      const sectors = { ...m.sectors, laps: `${m.sectors.laps.rows.length} new`, cars: untable(m.sectors.cars).slice(0, 3) };
+      const shown = { ...m, vehicles: untable(m.vehicles).slice(0, 2), sectors };
+      $("slow").textContent = JSON.stringify(shown, null, 1);
+      $("rows").textContent = rows.length + " laps\n" + rows.slice(-15).reverse().map(r => JSON.stringify(r)).join("\n");
+    }
+    const s = (Date.now() - start) / 1000;
+    $("counts").textContent =
+      `fast: ${n.fast} (${(n.fast / s).toFixed(1)}/s, last ${last.fast} bytes)\n` +
+      `slow: ${n.slow} (${(n.slow / s).toFixed(1)}/s, last ${last.slow} bytes)`;
+  };
+</script>
+"#;
 
 async fn require_token(State(ctx): State<Ctx>, req: Request, next: Next) -> Response {
     match token_in(req.uri().query()) {
@@ -63,19 +169,20 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 /// A running server.
 pub(crate) struct Server {
     pub addr: SocketAddr,
-    shutdown: oneshot::Sender<()>,
+    shutdown: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
-/// Starts serving on `addr` (port 0 picks a free port).
-pub(crate) async fn serve(addr: SocketAddr, ctx: Ctx) -> std::io::Result<Server> {
+/// Starts serving `shared` on `addr` (port 0 picks a free port) to requests carrying `token`.
+pub(crate) async fn serve(addr: SocketAddr, token: &str, shared: Arc<Shared>) -> std::io::Result<Server> {
     let listener = TcpListener::bind(addr).await?;
     let addr = listener.local_addr()?;
-    let (shutdown, stopped) = oneshot::channel::<()>();
-    let app = router(ctx);
+    let (shutdown, stopping) = watch::channel(false);
+    let app = router(Ctx { token: token.into(), shared, stopping: stopping.clone() });
     let task = tokio::spawn(async move {
-        let stopped = async {
-            let _ = stopped.await;
+        let mut stopping = stopping;
+        let stopped = async move {
+            let _ = stopping.wait_for(|stop| *stop).await;
         };
         if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(stopped).await {
             eprintln!("engineer server: {e}");
@@ -87,7 +194,7 @@ pub(crate) async fn serve(addr: SocketAddr, ctx: Ctx) -> std::io::Result<Server>
 impl Server {
     /// Stops listening; returns once the port is free again.
     pub(crate) async fn stop(self) {
-        let _ = self.shutdown.send(());
+        let _ = self.shutdown.send(true);
         let mut task = self.task;
         if tokio::time::timeout(STOP_GRACE, &mut task).await.is_err() {
             task.abort();

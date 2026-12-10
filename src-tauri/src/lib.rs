@@ -294,8 +294,9 @@ pub fn run() {
             if cfg!(debug_assertions) && std::env::var_os("MULSANNE_ENGINEER").is_some() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    match handle.state::<AppState>().engineer.start(engineer::PORT).await {
-                        Ok(s) => eprintln!("engineer server: {}/health?t={}", s.local_url, s.token),
+                    let state = handle.state::<AppState>();
+                    match state.engineer.start(engineer::PORT, state.shared.clone()).await {
+                        Ok(s) => eprintln!("engineer server: {}/raw?t={}", s.local_url, s.token),
                         Err(e) => eprintln!("engineer server: {e}"),
                     }
                 });
