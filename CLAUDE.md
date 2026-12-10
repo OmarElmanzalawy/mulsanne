@@ -66,7 +66,7 @@ Baseline (unchanged code, 2026-12-10):
 - [x] Plan approved
 - [x] 0.1 Toolchain installed and baseline tests pass
 - [x] 0.2 Run the app from source
-- [ ] 0.3 Disable upstream auto-updates
+- [x] 0.3 Disable upstream auto-updates (`UPDATES_ENABLED` in `src/lib/updater.svelte.ts`; guarded by `tests/fork.test.mjs`)
 - [ ] Phase 1: sector data and driver kind (1.1, 1.2, 1.3)
 - [ ] Phase 2: engineer server (2.1, 2.2, 2.3)
 - [ ] Phase 3: engineer web page (3.1–3.4)

@@ -37,7 +37,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "appimage", "deb"],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",

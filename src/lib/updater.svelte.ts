@@ -6,7 +6,14 @@ import { compareVersions, parseChangelog, type ChangelogRelease } from "./change
 import { config, saveConfig } from "./config.svelte";
 import { api } from "./api";
 
-export type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "upToDate" | "error" | "outdated";
+/**
+ * Off in this fork: the updater would install upstream's signed releases over
+ * this build and remove the fork's changes. Turn it back on only after pointing
+ * `plugins.updater` in tauri.conf.json at the fork's own signed releases.
+ */
+export const UPDATES_ENABLED = false;
+
+export type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "upToDate" | "error" | "outdated" | "disabled";
 
 export const updater = $state({
   version: "",
@@ -40,6 +47,10 @@ async function checkLatestRelease() {
 
 export async function checkForUpdate() {
   if (!inTauri() || updater.phase === "checking" || updater.phase === "downloading") return;
+  if (!UPDATES_ENABLED) {
+    updater.phase = "disabled";
+    return;
+  }
   updater.version ||= await getVersion();
   updater.phase = "checking";
   updater.error = "";

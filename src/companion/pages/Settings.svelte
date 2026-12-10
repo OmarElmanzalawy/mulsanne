@@ -181,6 +181,8 @@
                 You're on the latest version.
               {:else if updater.phase === "error"}
                 <span title={updater.error}>Couldn't check for updates.</span>
+              {:else if updater.phase === "disabled"}
+                Automatic updates are off in this build.
               {:else}
                 Updates are checked when the app starts.
               {/if}
@@ -190,7 +192,7 @@
             <button class="btn" disabled={!updater.version} onclick={() => (updater.changelogOpen = true)}>View changelog</button>
             {#if updater.phase === "available"}
               <button class="btn btn-primary" onclick={installUpdate}>Install and restart</button>
-            {:else}
+            {:else if updater.phase !== "disabled"}
               <button class="btn" disabled={updater.phase === "checking" || updater.phase === "downloading"} onclick={checkForUpdate}>
                 Check for updates
               </button>
