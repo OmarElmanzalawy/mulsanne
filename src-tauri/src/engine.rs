@@ -17,10 +17,13 @@ use crate::lmu::{self, layout, penalties::PenaltyTracker, shm::{self, LmuSharedM
 use crate::model::Snapshot;
 use crate::recorder::Recorder;
 use crate::results::{RaceResults, ResultsTracker};
+use crate::sectors::SectorTracker;
 use crate::AppState;
 
 pub struct Shared {
     pub latest: RwLock<Snapshot>,
+    /// Every car's sector times, lap by lap, for the current session.
+    pub sectors: RwLock<SectorTracker>,
     pub damage: RwLock<Option<crate::damage::Reading>>,
     pub demo: AtomicBool,
     /// Max snapshot events per second sent to the windows.
@@ -38,6 +41,7 @@ impl Shared {
     pub fn new() -> Self {
         Self {
             latest: RwLock::new(Snapshot::default()),
+            sectors: RwLock::new(SectorTracker::default()),
             damage: RwLock::new(None),
             demo: AtomicBool::new(false),
             emit_hz: AtomicU32::new(30),
@@ -272,6 +276,10 @@ fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results
         }
         snap.frame = frame;
         recorder.update(&mut snap);
+        // Every frame, not only emitted ones, so no lap is missed.
+        if let Ok(mut sectors) = shared.sectors.write() {
+            sectors.update(&snap);
+        }
         // Demo data is never a race, so only game sessions end up here.
         if let Some(r) = results.update(&snap, recorder.session()) {
             let _ = results_tx.send(r);
