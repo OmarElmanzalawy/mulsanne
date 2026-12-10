@@ -4,7 +4,8 @@
 use std::f64::consts::TAU;
 
 use crate::lmu::assign_class_places;
-use crate::model::{Penalty, PenaltyKind, Player, Session, SessionKind, Snapshot, Source, Vehicle, Weather, Wheel};
+use crate::model::{DriverKind, Penalty, PenaltyKind, Player, Session, SessionKind, Snapshot, Source, Vehicle, Weather, Wheel};
+use crate::sectors;
 
 const TRACK_POINTS: usize = 2400;
 const MAX_LAT_ACCEL: f64 = 20.0;
@@ -141,18 +142,89 @@ fn smooth(values: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// Times a car's sectors the way the game reports them: cumulative (the
+/// second split is S1 + S2), with -1 for "not yet". The demo then goes through
+/// the same `sectors` helpers as real game data.
+struct SplitClock {
+    /// Time into the lap at the first and second split of the lap in progress.
+    cur: [f64; 2],
+    /// First split, second split, lap time of the last completed lap.
+    last: [f64; 3],
+    /// The same for the best lap.
+    best: [f64; 3],
+    /// False until the car starts a lap at the line: a car that starts
+    /// partway round has no real split times on its first lap.
+    running: bool,
+}
+
+impl SplitClock {
+    fn new(running: bool) -> Self {
+        Self { cur: [-1.0; 2], last: [-1.0; 3], best: [-1.0; 3], running }
+    }
+
+    /// Records a split the first time the car is past it on this lap.
+    fn pass(&mut self, lap_dist: f64, len: f64, into_lap: f64) {
+        if !self.running {
+            return;
+        }
+        for (i, at) in [len / 3.0, len * 2.0 / 3.0].into_iter().enumerate() {
+            if self.cur[i] < 0.0 && lap_dist >= at {
+                self.cur[i] = into_lap;
+            }
+        }
+    }
+
+    /// Ends the lap. `lap` is `None` for a lap without a time (the first,
+    /// partial one); `counts` is false for a lap that can't be a best.
+    fn finish(&mut self, lap: Option<f64>, counts: bool) {
+        if let (Some(lap), [s1, s2]) = (lap, self.cur) {
+            if s1 > 0.0 && s2 > 0.0 {
+                self.last = [s1, s2, lap];
+                if counts && (self.best[2] <= 0.0 || lap < self.best[2]) {
+                    self.best = self.last;
+                }
+            }
+        }
+        self.cur = [-1.0; 2];
+        self.running = true;
+    }
+
+    /// Fills the vehicle's sector fields. Call after `sector` is set.
+    fn apply(&self, v: &mut Vehicle) {
+        let ([c1, c2], [l1, l2, lap], [b1, b2, best]) = (self.cur, self.last, self.best);
+        (v.cur_s1, v.cur_s2, v.last_s1, v.last_s2) = (c1, c2, l1, l2);
+        v.last_sectors = sectors::split(l1, l2, lap);
+        v.best_lap_sectors = sectors::split(b1, b2, best);
+        v.current_sectors = sectors::current(c1, c2, v.sector);
+    }
+}
+
+/// xorshift64*: a small, repeatable random number in 0..1.
+fn next_rand(seed: &mut u64) -> f64 {
+    *seed ^= *seed >> 12;
+    *seed ^= *seed << 25;
+    *seed ^= *seed >> 27;
+    (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+}
+
 struct Opponent {
     id: i32,
     driver: String,
     vehicle: String,
     class: &'static str,
     pace: f64,
+    /// Pace in each sector this lap, around 1, so sector times differ lap to lap.
+    sector_pace: [f64; 3],
     progress: f64,
     laps: i32,
     best: f64,
     last: f64,
     lap_start: f64,
     pitstops: i16,
+    clock: SplitClock,
+    /// The game's `mControl`: 1 local AI, 2 another computer.
+    control: i8,
+    steam_id: u64,
 }
 
 pub struct DemoSim {
@@ -172,6 +244,9 @@ pub struct DemoSim {
     invalid: bool,
     opponents: Vec<Opponent>,
     seed: u64,
+    /// Separate from `seed`, so the opponents' randomness leaves the player's laps unchanged.
+    opponent_seed: u64,
+    clock: SplitClock,
 }
 
 impl DemoSim {
@@ -207,18 +282,29 @@ impl DemoSim {
             let class_idx = i * classes.len() / roster.len();
             let (class, pace) = classes[class_idx];
             let pace = pace * (0.985 + (i as f64 * 0.37).sin().abs() * 0.025);
+            // A mixed field: every third car is another player, the last one an
+            // online car the game gave no Steam account for, the rest AI.
+            let (control, steam_id) = match i {
+                _ if i == roster.len() - 1 => (2, 0),
+                _ if i % 3 == 0 => (2, 76_561_198_000_000_000 + i as u64),
+                _ => (1, 0),
+            };
             opponents.push(Opponent {
                 id: i as i32 + 2,
                 driver: name.to_string(),
                 vehicle: format!("#{number} {car}"),
                 class,
                 pace,
+                sector_pace: [1.0; 3],
                 progress: track.length * (1.0 - i as f64 / roster.len() as f64) * 0.97,
                 laps: 0,
                 best: 0.0,
                 last: 0.0,
                 lap_start: 0.0,
                 pitstops: 0,
+                clock: SplitClock::new(false),
+                control,
+                steam_id,
             });
         }
         Self {
@@ -237,15 +323,14 @@ impl DemoSim {
             invalid: false,
             opponents,
             seed: 0x9E37_79B9_7F4A_7C15,
+            opponent_seed: 0x2545_F491_4F6C_DD1D,
+            // The player starts at the line, so its first lap is timed.
+            clock: SplitClock::new(true),
         }
     }
 
     fn rand(&mut self) -> f64 {
-        // xorshift64*
-        self.seed ^= self.seed >> 12;
-        self.seed ^= self.seed << 25;
-        self.seed ^= self.seed >> 27;
-        (self.seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+        next_rand(&mut self.seed)
     }
 
     pub fn step(&mut self, dt: f64) -> Snapshot {
@@ -273,6 +358,7 @@ impl DemoSim {
             if !self.invalid && (self.best == 0.0 || self.last < self.best) {
                 self.best = self.last;
             }
+            self.clock.finish(Some(self.last), !self.invalid);
             self.lap_start = self.time;
             self.lap_number += 1;
             self.lap_variation = 0.985 + self.rand() * 0.03;
@@ -283,6 +369,7 @@ impl DemoSim {
                 self.wear = [1.0; 4];
             }
         }
+        self.clock.pass(self.progress, len, self.time - self.lap_start);
 
         let gear = ((speed / 88.0) * 7.0).ceil().clamp(1.0, 7.0) as i32;
         let gear_low = (gear - 1) as f64 * 88.0 / 7.0;
@@ -393,25 +480,31 @@ impl DemoSim {
         // Opponents
         for o in &mut self.opponents {
             let (_, _, target, _) = self.track.sample(o.progress);
-            o.progress += target * o.pace * dt;
+            let sector = ((o.progress.rem_euclid(len) / len * 3.0) as usize).min(2);
+            o.progress += target * o.pace * o.sector_pace[sector] * dt;
             let laps = (o.progress / len).floor() as i32;
             if laps > o.laps {
                 // The first crossing ends a partial lap, so no time for it.
-                if o.laps > 0 {
+                let timed = o.laps > 0;
+                if timed {
                     let lap = self.time - o.lap_start;
                     o.last = lap;
                     if o.best == 0.0 || lap < o.best {
                         o.best = lap;
                     }
                 }
+                o.clock.finish(timed.then_some(o.last), true);
                 o.laps = laps;
                 o.lap_start = self.time;
+                // Up to ±0.6% per sector, new every lap.
+                o.sector_pace = std::array::from_fn(|_| 0.994 + next_rand(&mut self.opponent_seed) * 0.012);
             }
+            o.clock.pass(o.progress.rem_euclid(len), len, self.time - o.lap_start);
         }
 
         let player_total = self.lap_number as f64 * len + self.progress;
         let mut vehicles: Vec<Vehicle> = Vec::with_capacity(self.opponents.len() + 1);
-        vehicles.push(Vehicle {
+        let mut me = Vehicle {
             id: 1,
             driver: "R. Kubica".into(),
             vehicle: player.vehicle_name.clone(),
@@ -433,12 +526,16 @@ impl DemoSim {
             tyre_compounds: std::array::from_fn(|_| "Medium".into()),
             tyre_wear: Some(self.wear.iter().sum::<f64>() / 4.0),
             virtual_energy: Some(self.ve),
+            control: 0,
+            driver_kind: DriverKind::from_scoring(true, 0, 0),
             ..Default::default()
-        });
+        };
+        self.clock.apply(&mut me);
+        vehicles.push(me);
         for o in &self.opponents {
             let (ox, oz, target, _) = self.track.sample(o.progress);
             let lap_dist = o.progress.rem_euclid(len);
-            vehicles.push(Vehicle {
+            let mut v = Vehicle {
                 id: o.id,
                 driver: o.driver.clone(),
                 vehicle: o.vehicle.clone(),
@@ -472,8 +569,13 @@ impl DemoSim {
                 tyre_wear: Some((1.0 - self.time * 0.00003 * (1.0 + (o.id % 4) as f64 * 0.3)).max(0.0)),
                 // ~8% per lap, refilled when it runs out.
                 virtual_energy: Some(1.0 - (o.progress / len * 0.08 + (o.id % 7) as f64 * 0.11).rem_euclid(0.95)),
+                control: o.control,
+                steam_id: o.steam_id,
+                driver_kind: DriverKind::from_scoring(false, o.control, o.steam_id),
                 ..Default::default()
-            });
+            };
+            o.clock.apply(&mut v);
+            vehicles.push(v);
         }
 
         // Order by total distance and derive gaps from an average speed.
@@ -545,3 +647,98 @@ impl DemoSim {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    const DT: f64 = 0.05;
+
+    /// Runs the demo for `secs` of simulated time, returning every frame.
+    fn run(secs: f64) -> Vec<Snapshot> {
+        let mut sim = DemoSim::new();
+        (0..(secs / DT) as usize).map(|_| sim.step(DT)).collect()
+    }
+
+    fn all(s: &[Option<f64>; 3]) -> Option<[f64; 3]> {
+        Some([s[0]?, s[1]?, s[2]?])
+    }
+
+    #[test]
+    fn every_car_gets_believable_sector_times() {
+        // Six laps of the slowest class.
+        let last = run(6.0 * 260.0).pop().unwrap();
+        assert_eq!(last.vehicles.len(), 21);
+        for v in &last.vehicles {
+            let [s1, s2, s3] = all(&v.last_sectors).unwrap_or_else(|| panic!("{} has no last sectors", v.driver));
+            assert!((s1 + s2 + s3 - v.last_lap).abs() < 1e-6, "{}: sectors don't add up to the lap", v.driver);
+            // Each sector is a third of the track, so roughly a third of the lap.
+            for s in [s1, s2, s3] {
+                assert!(s > v.last_lap * 0.15 && s < v.last_lap * 0.55, "{}: odd sector {s} of {}", v.driver, v.last_lap);
+            }
+            let best = all(&v.best_lap_sectors).unwrap_or_else(|| panic!("{} has no best lap sectors", v.driver));
+            assert!((best.iter().sum::<f64>() - v.best_lap).abs() < 1e-6, "{}: best sectors vs best lap", v.driver);
+        }
+    }
+
+    #[test]
+    fn sector_times_change_from_lap_to_lap() {
+        // Every distinct S2 time each opponent set over six laps.
+        let mut seen: HashMap<i32, HashSet<u64>> = HashMap::new();
+        for snap in run(6.0 * 260.0) {
+            for v in snap.vehicles.iter().filter(|v| !v.is_player) {
+                if let Some(s2) = v.last_sectors[1] {
+                    seen.entry(v.id).or_default().insert(s2.to_bits());
+                }
+            }
+        }
+        assert_eq!(seen.len(), 20);
+        for (id, times) in seen {
+            assert!(times.len() >= 3, "car {id} set the same S2 almost every lap");
+        }
+    }
+
+    #[test]
+    fn current_lap_shows_only_finished_sectors() {
+        let frames = run(3.0 * 260.0);
+        let (mut in_s2, mut in_s3) = (0, 0);
+        for v in frames.iter().flat_map(|s| &s.vehicles).filter(|v| v.last_lap > 0.0) {
+            match v.sector {
+                1 => assert_eq!(v.current_sectors, [None, None, None], "{} in S1", v.driver),
+                2 => {
+                    in_s2 += 1;
+                    assert!(v.current_sectors[0].is_some() && v.current_sectors[1].is_none(), "{} in S2", v.driver);
+                }
+                _ => {
+                    in_s3 += 1;
+                    assert!(v.current_sectors[0].is_some() && v.current_sectors[1].is_some(), "{} in S3", v.driver);
+                }
+            }
+            assert_eq!(v.current_sectors[2], None);
+        }
+        assert!(in_s2 > 0 && in_s3 > 0);
+    }
+
+    #[test]
+    fn the_field_mixes_you_ai_humans_and_unknown_cars() {
+        let snap = DemoSim::new().step(DT);
+        let count = |kind| snap.vehicles.iter().filter(|v| v.driver_kind == kind).count();
+        assert_eq!(count(DriverKind::Player), 1);
+        assert!(snap.vehicles.iter().find(|v| v.is_player).is_some_and(|v| v.driver_kind == DriverKind::Player));
+        assert!(count(DriverKind::Ai) >= 5);
+        assert!(count(DriverKind::Human) >= 3);
+        assert_eq!(count(DriverKind::Unknown), 1);
+    }
+
+    #[test]
+    fn no_made_up_times_on_a_partial_first_lap() {
+        // Opponents start partway round, so they have no sector times
+        // until they have run a full lap from the line.
+        let snap = DemoSim::new().step(DT);
+        for v in snap.vehicles.iter().filter(|v| !v.is_player) {
+            assert_eq!(v.current_sectors, [None, None, None], "{}", v.driver);
+            assert_eq!(v.last_sectors, [None, None, None], "{}", v.driver);
+        }
+    }
+}

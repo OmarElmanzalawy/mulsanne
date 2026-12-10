@@ -67,7 +67,7 @@ Baseline (unchanged code, 2026-12-10):
 - [x] 0.1 Toolchain installed and baseline tests pass
 - [x] 0.2 Run the app from source
 - [x] 0.3 Disable upstream auto-updates (`UPDATES_ENABLED` in `src/lib/updater.svelte.ts`; guarded by `tests/fork.test.mjs`)
-- [ ] Phase 1: sector data and driver kind — [x] 1.1 (`sectors.rs`, `DriverKind`), [ ] 1.2, [ ] 1.3
+- [ ] Phase 1: sector data and driver kind — [x] 1.1 (`sectors.rs`, `DriverKind`), [x] 1.2 (demo `SplitClock`, mixed field), [ ] 1.3
 - [ ] Phase 2: engineer server (2.1, 2.2, 2.3)
 - [ ] Phase 3: engineer web page (3.1–3.4)
 - [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)
