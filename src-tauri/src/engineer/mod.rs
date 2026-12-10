@@ -1,0 +1,169 @@
+//! The engineer dashboard: a view-only page for a friend acting as race
+//! engineer, served by the app itself.
+//!
+//! While a share is on, a small web server listens on this PC only
+//! (`127.0.0.1`), and every request must carry the share's secret token.
+//! Each start makes a new token, so old links stop working. The link reaches
+//! the friend through a Cloudflare quick tunnel (a later phase). This is
+//! separate from the mulsanne.xyz live share in `live_share.rs`.
+
+mod server;
+
+use std::net::{Ipv4Addr, SocketAddr};
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use serde::Serialize;
+
+/// The port the server listens on.
+pub const PORT: u16 = 7878;
+/// Random bytes in a token (32 characters once encoded).
+const TOKEN_BYTES: usize = 24;
+
+/// What the companion shows about the running share.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineerStatus {
+    pub port: u16,
+    pub token: String,
+    /// The server's address on this PC, without the token.
+    pub local_url: String,
+}
+
+/// The running engineer share, if any.
+#[derive(Default)]
+pub struct EngineerShare {
+    // An async lock, held across start and stop, so two of them never overlap.
+    running: tokio::sync::Mutex<Option<(server::Server, EngineerStatus)>>,
+}
+
+impl EngineerShare {
+    /// Starts the server on `port` with a new token, stopping any running one first.
+    pub async fn start(&self, port: u16) -> Result<EngineerStatus, String> {
+        let mut running = self.running.lock().await;
+        if let Some((old, _)) = running.take() {
+            old.stop().await;
+        }
+        let token = new_token()?;
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let server = server::serve(addr, server::Ctx::new(&token))
+            .await
+            .map_err(|e| format!("Couldn't open port {port} for the engineer dashboard: {e}"))?;
+        let port = server.addr.port();
+        let status = EngineerStatus { port, token, local_url: format!("http://127.0.0.1:{port}") };
+        *running = Some((server, status.clone()));
+        Ok(status)
+    }
+
+    /// Stops the server; its token stops working.
+    pub async fn stop(&self) {
+        if let Some((server, _)) = self.running.lock().await.take() {
+            server.stop().await;
+        }
+    }
+
+    pub async fn status(&self) -> Option<EngineerStatus> {
+        self.running.lock().await.as_ref().map(|(_, status)| status.clone())
+    }
+}
+
+/// A new random, URL-safe token.
+pub fn new_token() -> Result<String, String> {
+    let mut bytes = [0u8; TOKEN_BYTES];
+    getrandom::fill(&mut bytes).map_err(|e| format!("Couldn't make a share token: {e}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// Sends a plain HTTP GET and returns the status code and body.
+    async fn get(port: u16, path: &str) -> std::io::Result<(u16, String)> {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+        let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await?;
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await?;
+        let text = String::from_utf8_lossy(&raw);
+        let code = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let body = text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+        Ok((code, body))
+    }
+
+    #[test]
+    fn tokens_are_long_url_safe_and_different_each_time() {
+        let a = new_token().unwrap();
+        let b = new_token().unwrap();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{a}");
+        assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn answers_only_with_the_right_token() {
+        let share = EngineerShare::default();
+        let s = share.start(0).await.unwrap();
+        let token = &s.token;
+
+        assert_eq!(get(s.port, "/health").await.unwrap().0, 401, "no token");
+        assert_eq!(get(s.port, "/health?t=wrong").await.unwrap().0, 401, "wrong token");
+        let almost = format!("{}x", &token[..token.len() - 1]);
+        assert_eq!(get(s.port, &format!("/health?t={almost}")).await.unwrap().0, 401, "one character off");
+        assert_eq!(get(s.port, "/nothing-here").await.unwrap().0, 401, "unknown path, no token");
+
+        let (code, body) = get(s.port, &format!("/health?t={token}")).await.unwrap();
+        assert_eq!((code, body.as_str()), (200, "ok"));
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn listens_on_this_pc_only() {
+        let share = EngineerShare::default();
+        let s = share.start(0).await.unwrap();
+        let addr = share.running.lock().await.as_ref().unwrap().0.addr;
+        assert!(addr.ip().is_loopback(), "{addr}");
+        assert_eq!(s.local_url, format!("http://127.0.0.1:{}", s.port));
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_restart_makes_the_old_link_stop_working() {
+        let share = EngineerShare::default();
+        let first = share.start(0).await.unwrap();
+        share.stop().await;
+        assert!(share.status().await.is_none());
+        assert!(get(first.port, "/health").await.is_err(), "nothing listens after a stop");
+
+        // Same port, new token.
+        let second = share.start(first.port).await.unwrap();
+        assert_eq!(second.port, first.port);
+        assert_ne!(second.token, first.token);
+        assert_eq!(get(second.port, &format!("/health?t={}", first.token)).await.unwrap().0, 401);
+        assert_eq!(get(second.port, &format!("/health?t={}", second.token)).await.unwrap().0, 200);
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn starting_again_replaces_the_running_server() {
+        let share = EngineerShare::default();
+        let first = share.start(0).await.unwrap();
+        let second = share.start(0).await.unwrap();
+        assert_eq!(share.status().await, Some(second.clone()));
+        if first.port != second.port {
+            assert!(get(first.port, "/health").await.is_err(), "the first server is gone");
+        }
+        assert_eq!(get(second.port, &format!("/health?t={}", first.token)).await.unwrap().0, 401);
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_gives_a_clear_error() {
+        let busy = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = busy.local_addr().unwrap().port();
+        let err = EngineerShare::default().start(port).await.unwrap_err();
+        assert!(err.contains(&format!("port {port}")), "{err}");
+    }
+}

@@ -4,6 +4,7 @@ mod damage;
 pub mod db;
 pub mod demo;
 mod engine;
+pub mod engineer;
 pub mod live_share;
 #[cfg(target_os = "linux")]
 mod viewport;
@@ -39,6 +40,8 @@ pub struct AppState {
     pub uploads: Arc<tokio::sync::Notify>,
     /// The open live timing share, if any.
     pub live: live_share::LiveShare,
+    /// The engineer dashboard's server, while it is shared.
+    pub engineer: engineer::EngineerShare,
     /// Monitor the overlay currently covers, as stored in `general.monitor` ("" = primary).
     pub overlay_monitor: Mutex<String>,
     /// Global shortcuts bound to the layout editor and overlay visibility.
@@ -266,6 +269,7 @@ pub fn run() {
                 preview: Mutex::new(None),
                 uploads: uploads.clone(),
                 live: Default::default(),
+                engineer: Default::default(),
                 overlay_monitor: Mutex::new(String::new()),
                 shortcuts: Default::default(),
                 title_bar,
@@ -284,6 +288,18 @@ pub fn run() {
             );
 
             engine::spawn(app.handle().clone(), shared, db);
+
+            // Temporary dev hook until the Share card exists (Phase 4.2): a dev build
+            // started with MULSANNE_ENGINEER=1 starts the engineer server at launch.
+            if cfg!(debug_assertions) && std::env::var_os("MULSANNE_ENGINEER").is_some() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    match handle.state::<AppState>().engineer.start(engineer::PORT).await {
+                        Ok(s) => eprintln!("engineer server: {}/health?t={}", s.local_url, s.token),
+                        Err(e) => eprintln!("engineer server: {e}"),
+                    }
+                });
+            }
             online::spawn_uploader(app.handle().clone(), uploads);
             Ok(())
         })

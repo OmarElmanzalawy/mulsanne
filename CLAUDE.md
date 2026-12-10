@@ -20,6 +20,7 @@ Two-way pit calls are out of scope for now.
 
 - The user has **no Rust experience**. Explain Rust changes in plain terms, and give exact commands to run (PowerShell).
 - Every subphase ends with **automatic tests** (Claude runs them) and **manual test steps** for the user (exact clicks and commands). Wait for the user's OK, then make one conventional commit per subphase (`feat:`, `fix:`, `chore:`; release-please reads them).
+- The user's PowerShell sometimes misbehaves; when asked, give **cmd.exe** equivalents (`set "VAR=1"`, `cd /d …`).
 - Don't change the existing mulsanne.xyz live share (`live_share.rs`).
 
 ## Architecture (existing app)
@@ -54,6 +55,7 @@ This machine's quirks:
 - Cargo's package downloads stall when HTTP/2 multiplexing is on. Set `CARGO_HTTP_MULTIPLEXING=false` before any `cargo` command that downloads packages.
 - 16 GB of RAM. The first build once ran out of memory, but only because WinDirStat was running at the same time; memory is normally fine. If a build fails with out-of-memory, retry with `-j 2` and `CARGO_PROFILE_DEV_DEBUG=0`. Run long Rust builds from **Bash** with output sent to a log file, as:
   `export PATH="$HOME/.cargo/bin:$PATH" CARGO_HTTP_MULTIPLEXING=false; cargo test --manifest-path src-tauri/Cargo.toml --lib`
+- On Windows, connecting to a closed localhost port takes ~2 s (refused connections are retried), so tests that check "nothing listens" are slow by design.
 - A full Rust build took about 4½ minutes at `-j 2`. Later builds are incremental.
 
 Baseline (unchanged code, 2026-12-10):
@@ -68,7 +70,10 @@ Baseline (unchanged code, 2026-12-10):
 - [x] 0.2 Run the app from source
 - [x] 0.3 Disable upstream auto-updates (`UPDATES_ENABLED` in `src/lib/updater.svelte.ts`; guarded by `tests/fork.test.mjs`)
 - [x] Phase 1: sector data and driver kind — 1.1 (`sectors.rs`, `DriverKind`), 1.2 (demo `SplitClock`, mixed field), 1.3 (`SectorTracker` in `Shared.sectors`)
-- [ ] Phase 2: engineer server (2.1, 2.2, 2.3)
+- [ ] Phase 2: engineer server
+  - [x] 2.1 axum server in `src-tauri/src/engineer/` (127.0.0.1:7878, fresh token per start, `?t=` or 401, `/health`); `EngineerShare` in `AppState`. Temporary dev hook: dev build + env `MULSANNE_ENGINEER=1` starts it and prints the URL
+  - [ ] 2.2 WebSocket fast/slow streams
+  - [ ] 2.3 history endpoints
 - [ ] Phase 3: engineer web page (3.1–3.4)
 - [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)
 - [ ] Phase 5: real-game checks (5.1, 5.2)
