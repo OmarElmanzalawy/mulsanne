@@ -7,6 +7,7 @@
 //! the friend through a Cloudflare quick tunnel (a later phase). This is
 //! separate from the mulsanne.xyz live share in `live_share.rs`.
 
+mod api;
 mod server;
 pub mod stream;
 
@@ -17,6 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
 
+use crate::db::Db;
 use crate::engine::Shared;
 
 /// The port the server listens on.
@@ -43,15 +45,15 @@ pub struct EngineerShare {
 
 impl EngineerShare {
     /// Starts the server on `port` with a new token, stopping any running one first.
-    /// It streams what `shared` holds.
-    pub async fn start(&self, port: u16, shared: Arc<Shared>) -> Result<EngineerStatus, String> {
+    /// It streams what `shared` holds and reads history from `db`.
+    pub async fn start(&self, port: u16, shared: Arc<Shared>, db: Arc<Db>) -> Result<EngineerStatus, String> {
         let mut running = self.running.lock().await;
         if let Some((old, _)) = running.take() {
             old.stop().await;
         }
         let token = new_token()?;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let server = server::serve(addr, &token, shared)
+        let server = server::serve(addr, &token, shared, db)
             .await
             .map_err(|e| format!("Couldn't open port {port} for the engineer dashboard: {e}"))?;
         let port = server.addr.port();
@@ -106,6 +108,17 @@ mod tests {
         Arc::new(Shared::new())
     }
 
+    /// A new, empty database in the temp folder.
+    fn db() -> Arc<Db> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("mulsanne-engineer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{n}.db"));
+        let _ = std::fs::remove_file(&path);
+        Arc::new(Db::open(&path).unwrap())
+    }
+
     #[test]
     fn tokens_are_long_url_safe_and_different_each_time() {
         let a = new_token().unwrap();
@@ -118,7 +131,7 @@ mod tests {
     #[tokio::test]
     async fn answers_only_with_the_right_token() {
         let share = EngineerShare::default();
-        let s = share.start(0, shared()).await.unwrap();
+        let s = share.start(0, shared(), db()).await.unwrap();
         let token = &s.token;
 
         assert_eq!(get(s.port, "/health").await.unwrap().0, 401, "no token");
@@ -135,7 +148,7 @@ mod tests {
     #[tokio::test]
     async fn listens_on_this_pc_only() {
         let share = EngineerShare::default();
-        let s = share.start(0, shared()).await.unwrap();
+        let s = share.start(0, shared(), db()).await.unwrap();
         let addr = share.running.lock().await.as_ref().unwrap().0.addr;
         assert!(addr.ip().is_loopback(), "{addr}");
         assert_eq!(s.local_url, format!("http://127.0.0.1:{}", s.port));
@@ -145,13 +158,13 @@ mod tests {
     #[tokio::test]
     async fn a_restart_makes_the_old_link_stop_working() {
         let share = EngineerShare::default();
-        let first = share.start(0, shared()).await.unwrap();
+        let first = share.start(0, shared(), db()).await.unwrap();
         share.stop().await;
         assert!(share.status().await.is_none());
         assert!(get(first.port, "/health").await.is_err(), "nothing listens after a stop");
 
         // Same port, new token.
-        let second = share.start(first.port, shared()).await.unwrap();
+        let second = share.start(first.port, shared(), db()).await.unwrap();
         assert_eq!(second.port, first.port);
         assert_ne!(second.token, first.token);
         assert_eq!(get(second.port, &format!("/health?t={}", first.token)).await.unwrap().0, 401);
@@ -162,8 +175,8 @@ mod tests {
     #[tokio::test]
     async fn starting_again_replaces_the_running_server() {
         let share = EngineerShare::default();
-        let first = share.start(0, shared()).await.unwrap();
-        let second = share.start(0, shared()).await.unwrap();
+        let first = share.start(0, shared(), db()).await.unwrap();
+        let second = share.start(0, shared(), db()).await.unwrap();
         assert_eq!(share.status().await, Some(second.clone()));
         if first.port != second.port {
             assert!(get(first.port, "/health").await.is_err(), "the first server is gone");
@@ -200,7 +213,7 @@ mod tests {
         let shared = shared();
         let feeder = feed_demo(shared.clone());
         let share = EngineerShare::default();
-        let s = share.start(0, shared).await.unwrap();
+        let s = share.start(0, shared, db()).await.unwrap();
         let mut ws = connect(s.port, &s.token).await.unwrap();
 
         let mut kinds = Vec::new();
@@ -224,7 +237,7 @@ mod tests {
     #[tokio::test]
     async fn the_stream_needs_the_token() {
         let share = EngineerShare::default();
-        let s = share.start(0, shared()).await.unwrap();
+        let s = share.start(0, shared(), db()).await.unwrap();
         let err = connect(s.port, "wrong").await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err}");
         assert!(connect(s.port, &s.token).await.is_ok());
@@ -236,7 +249,7 @@ mod tests {
         let shared = shared();
         let feeder = feed_demo(shared.clone());
         let share = EngineerShare::default();
-        let s = share.start(0, shared).await.unwrap();
+        let s = share.start(0, shared, db()).await.unwrap();
         let mut ws = connect(s.port, &s.token).await.unwrap();
         ws.next().await.unwrap().unwrap();
 
@@ -256,11 +269,164 @@ mod tests {
         feeder.abort();
     }
 
+    /// A recorded lap of `car` at `track`, with a 10-sample trace.
+    fn recorded_lap(track: &str, car: &str, n: i32, time: f64) -> crate::db::NewLap {
+        use crate::db::{LapTrace, NewLap, SessionRecord};
+        let mut trace = LapTrace::default();
+        for i in 0..10 {
+            trace.t.push(i as f32);
+            trace.d.push(i as f32 * 100.0);
+            trace.speed.push(50.0 + i as f32);
+            trace.x.push(i as f32);
+            trace.z.push(0.0);
+        }
+        NewLap {
+            session: SessionRecord {
+                id: 7,
+                started_at: 0,
+                source: "demo".into(),
+                track: track.into(),
+                track_length: 1000.0,
+                session_type: "Practice".into(),
+                car: car.into(),
+                vehicle_name: format!("#1 {car}"),
+                veh_file: String::new(),
+                car_class: "GT3".into(),
+                driver: "Me".into(),
+                game_version: None,
+            },
+            lap_number: n,
+            lap_time: time,
+            sectors: [Some(30.0), Some(30.0), Some(time - 60.0)],
+            valid: true,
+            out_lap: false,
+            in_lap: false,
+            fuel_used: Some(2.5),
+            ve_used: None,
+            recorded_at: 100 + n as i64,
+            trace,
+        }
+    }
+
+    /// You, driving `car` at `track`.
+    fn driving(shared: &Shared, track: &str, car: &str) {
+        let mut snap = crate::model::Snapshot::default();
+        snap.session.track = track.into();
+        snap.player = Some(crate::model::Player { vehicle_model: car.into(), ..Default::default() });
+        *shared.latest.write().unwrap() = snap;
+    }
+
+    fn json(body: &str) -> serde_json::Value {
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}"))
+    }
+
+    #[tokio::test]
+    async fn lists_your_laps_at_this_track_in_this_car() {
+        let (shared, db) = (shared(), db());
+        let slow = db.insert_lap(&recorded_lap("Le Mans", "Porsche 963", 1, 210.0)).unwrap();
+        let fast = db.insert_lap(&recorded_lap("Le Mans", "Porsche 963", 2, 205.0)).unwrap();
+        db.insert_lap(&recorded_lap("Le Mans", "Ferrari 499P", 3, 200.0)).unwrap();
+        db.insert_lap(&recorded_lap("Spa", "Porsche 963", 4, 140.0)).unwrap();
+        driving(&shared, "Le Mans", "Porsche 963");
+
+        let share = EngineerShare::default();
+        let s = share.start(0, shared, db).await.unwrap();
+        let (code, body) = get(s.port, &format!("/api/laps?t={}", s.token)).await.unwrap();
+        assert_eq!(code, 200, "{body}");
+        let v = json(&body);
+        assert_eq!(v["track"], "Le Mans");
+        assert_eq!(v["car"], "Porsche 963");
+        let ids: Vec<i64> = v["laps"].as_array().unwrap().iter().map(|l| l["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [fast, slow], "only this track and car, fastest first");
+        assert_eq!(v["laps"][0]["lapTime"], 205.0);
+        assert_eq!(v["laps"][0]["s3"], 145.0);
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn no_laps_while_you_are_not_driving() {
+        let db = db();
+        db.insert_lap(&recorded_lap("Le Mans", "Porsche 963", 1, 210.0)).unwrap();
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db).await.unwrap();
+        let v = json(&get(s.port, &format!("/api/laps?t={}", s.token)).await.unwrap().1);
+        assert_eq!(v["laps"], serde_json::json!([]));
+        assert_eq!(v["car"], serde_json::Value::Null);
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn serves_a_laps_telemetry() {
+        let db = db();
+        let id = db.insert_lap(&recorded_lap("Le Mans", "Porsche 963", 1, 210.0)).unwrap();
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db).await.unwrap();
+
+        let (code, body) = get(s.port, &format!("/api/laps/{id}/trace?t={}", s.token)).await.unwrap();
+        assert_eq!(code, 200, "{body}");
+        let v = json(&body);
+        assert_eq!(v["speed"].as_array().unwrap().len(), 10);
+        assert_eq!(v["speed"][3], 53.0);
+
+        assert_eq!(get(s.port, &format!("/api/laps/999999/trace?t={}", s.token)).await.unwrap().0, 404);
+        assert_eq!(get(s.port, &format!("/api/laps/abc/trace?t={}", s.token)).await.unwrap().0, 400);
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn serves_the_current_tracks_map_once_recorded() {
+        let (shared, db) = (shared(), db());
+        driving(&shared, "Le Mans", "Porsche 963");
+        let share = EngineerShare::default();
+        let s = share.start(0, shared, db.clone()).await.unwrap();
+        let url = format!("/api/track-map?t={}", s.token);
+        assert_eq!(get(s.port, &url).await.unwrap(), (200, "null".to_string()));
+
+        let id = db.insert_lap(&recorded_lap("Le Mans", "Porsche 963", 1, 210.0)).unwrap();
+        let trace = db.lap_trace(id).unwrap();
+        db.save_track_map(&crate::db::track_map_from_trace("Le Mans", 1000.0, &trace, 150.0), id).unwrap();
+        let v = json(&get(s.port, &url).await.unwrap().1);
+        assert_eq!(v["track"], "Le Mans");
+        assert_eq!(v["points"].as_array().unwrap().len(), 5);
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn serves_the_whole_sector_history() {
+        let shared = shared();
+        let mut sim = crate::demo::DemoSim::new();
+        for _ in 0..5000 {
+            shared.sectors.write().unwrap().update(&sim.step(0.1));
+        }
+        let total = shared.sectors.read().unwrap().rows().len();
+        assert!(total > 20, "only {total} laps");
+
+        let share = EngineerShare::default();
+        let s = share.start(0, shared, db()).await.unwrap();
+        let v = json(&get(s.port, &format!("/api/sectors?t={}", s.token)).await.unwrap().1);
+        assert_eq!(v["laps"]["rows"].as_array().unwrap().len(), total, "all laps, no cap");
+        assert!(v["laps"]["fields"].as_array().unwrap().contains(&serde_json::json!("sectors")));
+        assert!(!v["cars"]["rows"].as_array().unwrap().is_empty());
+        assert!(!v["classes"].as_array().unwrap().is_empty());
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_history_needs_the_token_too() {
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db()).await.unwrap();
+        for path in ["/api/sectors", "/api/track-map", "/api/laps", "/api/laps/1/trace"] {
+            assert_eq!(get(s.port, path).await.unwrap().0, 401, "{path} without a token");
+            assert_eq!(get(s.port, &format!("{path}?t=wrong")).await.unwrap().0, 401, "{path} with a wrong token");
+        }
+        share.stop().await;
+    }
+
     #[tokio::test]
     async fn a_taken_port_gives_a_clear_error() {
         let busy = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = busy.local_addr().unwrap().port();
-        let err = EngineerShare::default().start(port, shared()).await.unwrap_err();
+        let err = EngineerShare::default().start(port, shared(), db()).await.unwrap_err();
         assert!(err.contains(&format!("port {port}")), "{err}");
     }
 }

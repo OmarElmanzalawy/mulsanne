@@ -559,6 +559,16 @@ impl Db {
         LapTrace::decode(&blob)
     }
 
+    /// Like [`Db::lap_trace`], but `None` when there is no such lap.
+    pub fn find_lap_trace(&self, lap_id: i64) -> DbResult<Option<LapTrace>> {
+        let blob: Option<Vec<u8>> = self
+            .conn()
+            .query_row("SELECT trace FROM laps WHERE id = ?1", params![lap_id], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        blob.map(|b| LapTrace::decode(&b)).transpose()
+    }
+
     /// Best clean lap for a track/car: `(lap_id, lap_time, sectors)`.
     pub fn best_lap(&self, track: &str, car: &str) -> DbResult<Option<(i64, f64, [Option<f64>; 3])>> {
         self.conn()

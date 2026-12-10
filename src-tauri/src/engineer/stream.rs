@@ -96,6 +96,19 @@ fn slow_capped(snap: &Snapshot, sectors: &SectorTracker, cursor: &mut Cursor, ma
     msg
 }
 
+/// The whole sector history, in the same shape as a slow message's `sectors`.
+pub fn history(sectors: &SectorTracker) -> Value {
+    let summary = sectors.summary();
+    let mut v = json!({
+        "session": sectors.session(),
+        "laps": table(to_value(&sectors.rows())),
+        "cars": table(to_value(&summary.cars)),
+        "classes": summary.classes,
+    });
+    compact(&mut v);
+    v
+}
+
 fn to_value<T: Serialize>(x: &T) -> Value {
     serde_json::to_value(x).unwrap_or(Value::Null)
 }

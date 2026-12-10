@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use super::stream::{self, Cursor};
+use crate::db::Db;
 use crate::engine::Shared;
 
 /// How long a stop waits for open requests to finish before cutting them off.
@@ -27,9 +28,10 @@ pub(crate) const CLOSE_SHARE_ENDED: u16 = 4000;
 
 /// What every request handler can see.
 #[derive(Clone)]
-struct Ctx {
+pub(super) struct Ctx {
     token: Arc<str>,
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
+    pub(super) db: Arc<Db>,
     /// Turns true when the share stops; open streams watch it.
     stopping: watch::Receiver<bool>,
 }
@@ -40,6 +42,7 @@ fn router(ctx: Ctx) -> Router {
         .route("/ws", get(ws))
         // Temporary (Phase 2.2): prints the stream, until the real page exists.
         .route("/raw", get(|| async { Html(RAW_PAGE) }))
+        .merge(super::api::routes())
         // Applies to every path, unknown ones included, so nothing answers without the token.
         .layer(middleware::from_fn_with_state(ctx.clone(), require_token))
         .with_state(ctx)
@@ -112,14 +115,22 @@ const RAW_PAGE: &str = r#"<!doctype html>
   h2 { font-size: 14px; margin: 16px 0 4px; color: #9cf; }
   pre { background: #1b1b1f; padding: 8px; max-height: 40vh; overflow: auto; white-space: pre-wrap; }
   #status { color: #fc6; }
+  a { color: #9cf; margin-right: 16px; }
 </style>
 <div id="status">connecting…</div>
+<h2>History</h2><div id="links"></div>
 <h2>Counts</h2><pre id="counts"></pre>
 <h2>Latest fast message</h2><pre id="fast"></pre>
 <h2>Latest slow message (first 2 vehicles, first 3 sector cars)</h2><pre id="slow"></pre>
 <h2>Completed laps received (newest first)</h2><pre id="rows"></pre>
 <script>
   const t = new URLSearchParams(location.search).get("t") || "";
+  for (const path of ["/api/sectors", "/api/track-map", "/api/laps"]) {
+    const a = document.createElement("a");
+    a.href = `${path}?t=${encodeURIComponent(t)}`;
+    a.textContent = path;
+    document.getElementById("links").append(a);
+  }
   const ws = new WebSocket(`ws://${location.host}/ws?t=${encodeURIComponent(t)}`);
   const n = { fast: 0, slow: 0 }, last = { fast: 0, slow: 0 }, start = Date.now();
   let rows = [];
@@ -173,12 +184,12 @@ pub(crate) struct Server {
     task: JoinHandle<()>,
 }
 
-/// Starts serving `shared` on `addr` (port 0 picks a free port) to requests carrying `token`.
-pub(crate) async fn serve(addr: SocketAddr, token: &str, shared: Arc<Shared>) -> std::io::Result<Server> {
+/// Starts serving `shared` and `db` on `addr` (port 0 picks a free port) to requests carrying `token`.
+pub(crate) async fn serve(addr: SocketAddr, token: &str, shared: Arc<Shared>, db: Arc<Db>) -> std::io::Result<Server> {
     let listener = TcpListener::bind(addr).await?;
     let addr = listener.local_addr()?;
     let (shutdown, stopping) = watch::channel(false);
-    let app = router(Ctx { token: token.into(), shared, stopping: stopping.clone() });
+    let app = router(Ctx { token: token.into(), shared, db, stopping: stopping.clone() });
     let task = tokio::spawn(async move {
         let mut stopping = stopping;
         let stopped = async move {

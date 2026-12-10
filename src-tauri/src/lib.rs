@@ -295,7 +295,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();
-                    match state.engineer.start(engineer::PORT, state.shared.clone()).await {
+                    match state.engineer.start(engineer::PORT, state.shared.clone(), state.db.clone()).await {
                         Ok(s) => eprintln!("engineer server: {}/raw?t={}", s.local_url, s.token),
                         Err(e) => eprintln!("engineer server: {e}"),
                     }
