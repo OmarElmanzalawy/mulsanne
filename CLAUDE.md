@@ -1,0 +1,74 @@
+# CLAUDE.md
+
+Context for Claude sessions in this repo. Keep it short and current; update the **Progress** section after each subphase.
+
+## What this is
+
+A fork of **Mulsanne** (Tauri 2 + Rust + Svelte 5 + SQLite), an overlay and telemetry app for Le Mans Ultimate (LMU). Upstream: `github.com/fstabber/mulsanne`.
+
+**The fork's goal:** a friend acts as a virtual race engineer over Discord. The app will serve its own view-only **engineer dashboard**:
+- an HTTP + WebSocket server inside the app
+- shared through a **Cloudflare quick tunnel**, with a secret token in the link
+- the dashboard reuses the HUD widgets and adds a **sector board** (every car's S1/S2/S3, last and best), a compare-with-driver view, and AI/Human badges
+
+Two-way pit calls are out of scope for now.
+
+- Full phased plan, with tests per subphase: [docs/engineer-plan.md](docs/engineer-plan.md)
+- Architecture diagram: [docs/engineer-architecture.html](docs/engineer-architecture.html)
+
+## Working with the user
+
+- The user has **no Rust experience**. Explain Rust changes in plain terms, and give exact commands to run (PowerShell).
+- Every subphase ends with **automatic tests** (Claude runs them) and **manual test steps** for the user (exact clicks and commands). Wait for the user's OK, then make one conventional commit per subphase (`feat:`, `fix:`, `chore:`; release-please reads them).
+- Don't change the existing mulsanne.xyz live share (`live_share.rs`).
+
+## Architecture (existing app)
+
+- `src-tauri/src/lmu/`: reads LMU shared memory (`LMU_Data`) and parses it into a `Snapshot`.
+  - `layout.rs` has the raw structs. `VehicleScoring` already contains `best_sector1/2`, `last_sector1/2`, `cur_sector1/2`, `best_lap_sector1/2`, `control`, `steam_id`.
+  - S2 values are cumulative (S1 + S2); S3 = lap − S2.
+- `src-tauri/src/model.rs`: the `Snapshot` sent to the UI (serde camelCase). TS mirror: `src/lib/types.ts`.
+- `src-tauri/src/engine.rs` `run_loop`: game or demo → `Recorder` (`recorder.rs`: laps, delta, strategy) → emits a `snapshot` event at `emit_hz` → stores `Shared.latest`.
+- `src-tauri/src/db.rs`: SQLite `laps.db` (laps, 30 Hz traces, track maps, results). Dev builds use a separate `…\xyz.mulsanne\dev` data folder.
+- `src-tauri/src/live_share.rs`: the upstream live share. Sends a trimmed `frame()` to `api.mulsanne.xyz` once a second; the viewer page is upstream's, not in this repo.
+- `src-tauri/src/demo.rs` `DemoSim`: a simulated Le Mans grid. Turn it on with **Demo data** on the Live page; use it for tests and manual checks without the game.
+- Frontend: `src/main.ts` mounts `#overlay` → `src/overlay/` (HUD widgets in `overlay/widgets/`) or the companion (`src/companion/pages/`).
+  - Widgets read data through `useLive()`. `provideLive()` (`src/lib/live.svelte.ts`) swaps the source.
+  - Widget defaults: `WIDGETS` in `src/lib/config.svelte.ts`.
+- Browser preview without Tauri: `pnpm dev` with `src/dev/mock.ts`. It needs fixtures from `cargo run --example export_fixtures -- ../src/dev/fixtures` (run from `src-tauri`).
+- Probe tools for a running game: `src-tauri/examples/field_probe.rs` and `lmu_probe.rs`.
+
+## Commands
+
+| What | Command |
+|---|---|
+| Rust tests | `cargo test --manifest-path src-tauri/Cargo.toml --lib` |
+| TS logic tests | `pnpm test` (Node ≥ 22.18; imports `.ts` directly) |
+| Type check | `pnpm check` (1 existing a11y warning in `Companion.svelte` is expected) |
+| Run the app | `pnpm tauri dev` |
+| Installer | `pnpm tauri build` |
+
+Environment: Windows 11, PowerShell. Tools: Node 26, pnpm 12, Rust stable MSVC, cloudflared, Visual Studio with the C++ workload. If a tool isn't found right after an install, reload PATH: `$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')`.
+
+This machine's quirks:
+- Cargo's package downloads stall when HTTP/2 multiplexing is on. Set `CARGO_HTTP_MULTIPLEXING=false` before any `cargo` command that downloads packages.
+- 16 GB of RAM. The first build once ran out of memory, but only because WinDirStat was running at the same time; memory is normally fine. If a build fails with out-of-memory, retry with `-j 2` and `CARGO_PROFILE_DEV_DEBUG=0`. Run long Rust builds from **Bash** with output sent to a log file, as:
+  `export PATH="$HOME/.cargo/bin:$PATH" CARGO_HTTP_MULTIPLEXING=false; cargo test --manifest-path src-tauri/Cargo.toml --lib`
+- A full Rust build took about 4½ minutes at `-j 2`. Later builds are incremental.
+
+Baseline (unchanged code, 2026-12-10):
+- `pnpm test`: 20 pass, 3 skipped (Linux-only)
+- `pnpm check`: 0 errors
+- `cargo test --lib`: 50 pass
+
+## Progress
+
+- [x] Plan approved
+- [x] 0.1 Toolchain installed and baseline tests pass
+- [x] 0.2 Run the app from source
+- [ ] 0.3 Disable upstream auto-updates
+- [ ] Phase 1: sector data and driver kind (1.1, 1.2, 1.3)
+- [ ] Phase 2: engineer server (2.1, 2.2, 2.3)
+- [ ] Phase 3: engineer web page (3.1–3.4)
+- [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)
+- [ ] Phase 5: real-game checks (5.1, 5.2)
