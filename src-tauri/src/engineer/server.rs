@@ -2,6 +2,7 @@
 //! answers only requests that carry the share's token as `?t=<token>`.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +35,24 @@ pub(super) struct Ctx {
     pub(super) db: Arc<Db>,
     /// Turns true when the share stops; open streams watch it.
     stopping: watch::Receiver<bool>,
+    /// Open live streams, i.e. people watching.
+    viewers: Arc<AtomicUsize>,
+}
+
+/// Counts one viewer for as long as it lives, however the stream ends.
+struct Watching(Arc<AtomicUsize>);
+
+impl Watching {
+    fn new(viewers: &Arc<AtomicUsize>) -> Self {
+        viewers.fetch_add(1, Ordering::Relaxed);
+        Watching(viewers.clone())
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 fn router(ctx: Ctx) -> Router {
@@ -55,7 +74,10 @@ async fn health() -> &'static str {
 }
 
 async fn ws(State(ctx): State<Ctx>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| stream_to(socket, ctx.shared, ctx.stopping))
+    upgrade.on_upgrade(move |socket| async move {
+        let _watching = Watching::new(&ctx.viewers);
+        stream_to(socket, ctx.shared, ctx.stopping).await
+    })
 }
 
 /// Sends one viewer fast and slow messages until they leave or the share stops.
@@ -182,6 +204,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 /// A running server.
 pub(crate) struct Server {
     pub addr: SocketAddr,
+    viewers: Arc<AtomicUsize>,
     shutdown: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -191,7 +214,8 @@ pub(crate) async fn serve(addr: SocketAddr, token: &str, shared: Arc<Shared>, db
     let listener = TcpListener::bind(addr).await?;
     let addr = listener.local_addr()?;
     let (shutdown, stopping) = watch::channel(false);
-    let app = router(Ctx { token: token.into(), shared, db, stopping: stopping.clone() });
+    let viewers = Arc::new(AtomicUsize::new(0));
+    let app = router(Ctx { token: token.into(), shared, db, stopping: stopping.clone(), viewers: viewers.clone() });
     let task = tokio::spawn(async move {
         let mut stopping = stopping;
         let stopped = async move {
@@ -201,10 +225,15 @@ pub(crate) async fn serve(addr: SocketAddr, token: &str, shared: Arc<Shared>, db
             eprintln!("engineer server: {e}");
         }
     });
-    Ok(Server { addr, shutdown, task })
+    Ok(Server { addr, viewers, shutdown, task })
 }
 
 impl Server {
+    /// How many live streams are open right now.
+    pub(crate) fn viewers(&self) -> usize {
+        self.viewers.load(Ordering::Relaxed)
+    }
+
     /// Stops listening; returns once the port is free again.
     pub(crate) async fn stop(self) {
         let _ = self.shutdown.send(true);

@@ -215,6 +215,76 @@ impl Drop for Tunnel {
     }
 }
 
+/// How long to keep checking that a new link works.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+const CHECK_EVERY: Duration = Duration::from_secs(3);
+
+/// Waits until the tunnel answers from the internet: the public address
+/// resolves and `/health` comes back through Cloudflare. A brand-new address
+/// takes a while to appear in DNS, and a browser that asks too early can
+/// remember "not found" for minutes, so the link is only called ready once
+/// this passes. It looks the address up through Cloudflare's public DNS, not
+/// this PC's, so the check itself never caches a failure here.
+pub async fn wait_until_reachable(public_url: &str, token: &str) -> bool {
+    let (public_url, token) = (public_url.to_string(), token.to_string());
+    poll_until(CHECK_EVERY, CHECK_TIMEOUT, || reachable(public_url.clone(), token.clone())).await
+}
+
+/// Runs `probe` every `every` until it says yes or `timeout` passes.
+async fn poll_until<F, Fut>(every: Duration, timeout: Duration, mut probe: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if probe().await {
+            return true;
+        }
+        if tokio::time::Instant::now() + every > deadline {
+            return false;
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+async fn reachable(public_url: String, token: String) -> bool {
+    let Some(host) = public_url.strip_prefix("https://").map(str::to_string) else { return false };
+    let Ok(client) = http_client(None) else { return false };
+    let Some(ip) = resolve_publicly(&client, &host).await else { return false };
+    let Ok(client) = http_client(Some((&host, std::net::SocketAddr::new(ip, 443)))) else { return false };
+    let health = format!("{public_url}/health?t={token}");
+    matches!(client.get(health).send().await, Ok(res) if res.status().is_success())
+}
+
+fn http_client(pin: Option<(&str, std::net::SocketAddr)>) -> Result<reqwest::Client, reqwest::Error> {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(8));
+    if let Some((host, addr)) = pin {
+        builder = builder.resolve(host, addr);
+    }
+    builder.build()
+}
+
+/// Looks `host` up with Cloudflare's DNS-over-HTTPS service.
+async fn resolve_publicly(client: &reqwest::Client, host: &str) -> Option<std::net::IpAddr> {
+    let res = client
+        .get(format!("https://cloudflare-dns.com/dns-query?name={host}&type=A"))
+        .header("accept", "application/dns-json")
+        .send()
+        .await
+        .ok()?;
+    first_address(&res.text().await.ok()?)
+}
+
+/// The first IPv4 address in a DNS-over-HTTPS JSON answer.
+fn first_address(json: &str) -> Option<std::net::IpAddr> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v["Answer"].as_array()?.iter().filter(|a| a["type"] == 1).find_map(|a| a["data"].as_str()?.parse().ok())
+}
+
 /// Reads a pipe line by line on its own thread, reporting what matters.
 fn watch(pipe: impl Read + Send + 'static, tx: mpsc::Sender<Event>, report_close: bool) {
     std::thread::spawn(move || {
@@ -333,6 +403,31 @@ pub(super) mod tests {
         assert_eq!(tunnel_url("see https://trycloudflare.com/"), None);
         assert_eq!(tunnel_url("https://evil.example.com/?x=a.trycloudflare.com"), None);
         assert_eq!(tunnel_url("https://a-b-1.trycloudflare.com/").as_deref(), Some("https://a-b-1.trycloudflare.com"));
+    }
+
+    #[test]
+    fn reads_a_public_dns_answer() {
+        let found = r#"{"Status":0,"Answer":[{"name":"a.trycloudflare.com","type":5,"data":"x.cdn."},{"name":"a.trycloudflare.com","type":1,"TTL":300,"data":"104.16.230.132"}]}"#;
+        assert_eq!(first_address(found), Some("104.16.230.132".parse().unwrap()));
+        assert_eq!(first_address(r#"{"Status":3,"Authority":[]}"#), None, "not in DNS yet");
+        assert_eq!(first_address("not json"), None);
+    }
+
+    #[tokio::test]
+    async fn keeps_checking_until_the_link_works() {
+        let tries = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t = tries.clone();
+        let ok = poll_until(Duration::from_millis(10), Duration::from_secs(2), move || {
+            let n = t.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move { n >= 2 }
+        })
+        .await;
+        assert!(ok);
+        assert_eq!(tries.load(std::sync::atomic::Ordering::Relaxed), 3);
+
+        let started = Instant::now();
+        assert!(!poll_until(Duration::from_millis(20), Duration::from_millis(100), || async { false }).await);
+        assert!(started.elapsed() < Duration::from_secs(1), "gives up after the timeout");
     }
 
     #[test]

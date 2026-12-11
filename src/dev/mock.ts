@@ -6,7 +6,8 @@
 // (no demo labels), ?sharing to start with online features
 // on and live timing being shared, ?usageMinutes=30 to show the GitHub
 // star popup after the usage threshold, ?page=rankings to
-// open a page directly).
+// open a page directly, ?engineer to start with the engineer link shared,
+// ?engineer=fail for a PC without cloudflared).
 // Generate fixtures first:
 //   cd src-tauri && cargo run --example export_fixtures -- ../src/dev/fixtures
 import { emit } from "@tauri-apps/api/event";
@@ -53,6 +54,18 @@ export async function install(inApp = false) {
     ended: false,
   });
   let share: ReturnType<typeof newShare> | null = sharing ? newShare() : null;
+  // The engineer share: ?engineer starts with one running.
+  const newEngineer = () => ({
+    port: 7878,
+    token: "mockTokenAbCdEfGhIjKlMnOpQrStUvWx",
+    localUrl: "http://127.0.0.1:7878",
+    publicUrl: "https://mock-lively-pit-wall.trycloudflare.com",
+    linkReady: false,
+    viewers: 0,
+  });
+  let engineer: ReturnType<typeof newEngineer> | null =
+    params.has("engineer") && params.get("engineer") !== "fail" ? { ...newEngineer(), linkReady: true, viewers: 1 } : null;
+  let engineerTimer: ReturnType<typeof setTimeout> | undefined;
   const uploadStates = new Map<number, { lapId: number; status: string; remoteId: string | null; error: string | null; trace: string | null }>();
 
   if (!inApp) {
@@ -153,6 +166,33 @@ export async function install(inApp = false) {
           const t = Object.values(fx.traces)[1] as any;
           return { ...t, t: t.t.map((x: number) => x * 0.98), speed: t.speed.map((x: number) => x * 1.02) };
         }
+        case "engineer_share_start":
+          if (params.get("engineer") === "fail")
+            throw "Couldn't find cloudflared, which makes the share link. Install it with `winget install Cloudflare.cloudflared`, then restart Mulsanne.";
+          // Opening the tunnel takes a few seconds, and the link check a few more.
+          return new Promise((resolve) =>
+            setTimeout(() => {
+              engineer = newEngineer();
+              resolve(engineer);
+              clearTimeout(engineerTimer);
+              engineerTimer = setTimeout(() => {
+                if (!engineer) return;
+                engineer = { ...engineer, linkReady: true };
+                emit("engineer-share-changed", engineer);
+                engineerTimer = setTimeout(() => engineer && (engineer = { ...engineer, viewers: 1 }), 4000);
+              }, 3000);
+            }, 1500),
+          );
+        case "engineer_share_stop":
+          clearTimeout(engineerTimer);
+          engineer = null;
+          emit("engineer-share-changed", null);
+          return;
+        case "engineer_share_status":
+          return engineer;
+        case "engineer_share_open":
+          if (engineer) window.open(`/engineer.html#t=${engineer.token}`, "_blank", "noopener,noreferrer");
+          return;
         case "live_share_start":
           share = newShare();
           return share;

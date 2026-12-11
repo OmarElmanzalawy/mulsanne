@@ -39,6 +39,10 @@ pub struct EngineerStatus {
     pub local_url: String,
     /// The public tunnel address while there is one, without the token.
     pub public_url: Option<String>,
+    /// Whether the public link was seen working from the internet.
+    pub link_ready: bool,
+    /// People watching right now (open live streams).
+    pub viewers: usize,
 }
 
 impl EngineerStatus {
@@ -47,6 +51,11 @@ impl EngineerStatus {
     /// Cloudflare's and any proxy's logs.
     pub fn link(&self) -> String {
         format!("{}/#t={}", self.public_url.as_deref().unwrap_or(&self.local_url), self.token)
+    }
+
+    /// The same page through this PC only, for the driver to look at.
+    pub fn local_link(&self) -> String {
+        format!("{}/#t={}", self.local_url, self.token)
     }
 }
 
@@ -87,9 +96,56 @@ impl EngineerShare {
             .await
             .map_err(|e| format!("Couldn't open port {port} for the engineer dashboard: {e}"))?;
         let port = server.addr.port();
-        let status = EngineerStatus { port, token, local_url: format!("http://127.0.0.1:{port}"), public_url: None };
+        let status = EngineerStatus {
+            port,
+            token,
+            local_url: format!("http://127.0.0.1:{port}"),
+            public_url: None,
+            link_ready: false,
+            viewers: 0,
+        };
         *running = Some(Running { server, status: status.clone(), tunnel: None });
         Ok(status)
+    }
+
+    /// Starts sharing for real: the server and a tunnel to it. If the tunnel
+    /// can't be made, nothing is left running.
+    pub async fn start_public(
+        &self,
+        port: u16,
+        shared: Arc<Shared>,
+        db: Arc<Db>,
+        cloudflared: Option<PathBuf>,
+    ) -> Result<EngineerStatus, String> {
+        // Look for cloudflared first, so a missing one doesn't start anything.
+        let exe = tunnel::find(cloudflared.as_deref())?;
+        self.start_public_with(port, shared, db, move |local_url| tunnel::Tunnel::start(&exe, &local_url)).await
+    }
+
+    async fn start_public_with(
+        &self,
+        port: u16,
+        shared: Arc<Shared>,
+        db: Arc<Db>,
+        start: impl FnOnce(String) -> Result<tunnel::Tunnel, String> + Send + 'static,
+    ) -> Result<EngineerStatus, String> {
+        self.start(port, shared, db).await?;
+        match self.open_tunnel_with(start).await {
+            Ok(status) => Ok(status),
+            Err(e) => {
+                self.stop().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Records that the link works, if `token` is still the share's (the
+    /// share may have been stopped or restarted while it was checked).
+    pub async fn mark_link_ready(&self, token: &str) -> Option<EngineerStatus> {
+        let mut running = self.running.lock().await;
+        let run = running.as_mut().filter(|r| r.status.token == token && r.status.public_url.is_some())?;
+        run.status.link_ready = true;
+        Some(run.status.clone())
     }
 
     /// Opens a Cloudflare tunnel to the running server, so the link works
@@ -133,8 +189,10 @@ impl EngineerShare {
             if !t.is_running() {
                 run.tunnel = None;
                 run.status.public_url = None;
+                run.status.link_ready = false;
             }
         }
+        run.status.viewers = run.server.viewers();
         Some(run.status.clone())
     }
 }
@@ -577,6 +635,64 @@ mod tests {
         }
         let status = share.status().await.unwrap();
         assert_eq!(status.public_url, None);
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn sharing_publicly_starts_both_or_nothing() {
+        let share = EngineerShare::default();
+        let s = share.start_public_with(0, shared(), db(), |_| tunnel::tests::fake("works")).await.unwrap();
+        assert!(s.public_url.is_some());
+        assert!(!s.link_ready, "not checked yet");
+        share.stop().await;
+
+        let err = share.start_public_with(0, shared(), db(), |_| tunnel::tests::fake("fails")).await.unwrap_err();
+        assert!(err.contains("429"), "{err}");
+        assert!(share.status().await.is_none(), "the server stops when the tunnel fails");
+    }
+
+    #[tokio::test]
+    async fn a_missing_cloudflared_starts_nothing() {
+        let share = EngineerShare::default();
+        let nowhere = std::env::temp_dir().join("no-such-cloudflared.exe");
+        let err = share.start_public(0, shared(), db(), Some(nowhere)).await.unwrap_err();
+        assert!(err.contains("winget"), "{err}");
+        assert!(share.status().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_link_is_ready_only_for_the_current_share() {
+        let share = EngineerShare::default();
+        let old = share.start_public_with(0, shared(), db(), |_| tunnel::tests::fake("works")).await.unwrap();
+        let new = share.start_public_with(0, shared(), db(), |_| tunnel::tests::fake("works")).await.unwrap();
+        assert!(share.mark_link_ready(&old.token).await.is_none(), "a check of the old link changes nothing");
+        assert!(!share.status().await.unwrap().link_ready);
+        assert!(share.mark_link_ready(&new.token).await.unwrap().link_ready);
+        assert!(share.status().await.unwrap().link_ready);
+        share.stop().await;
+        assert!(share.mark_link_ready(&new.token).await.is_none(), "nothing to mark once stopped");
+    }
+
+    #[tokio::test]
+    async fn counts_people_watching() {
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db()).await.unwrap();
+        assert_eq!(share.status().await.unwrap().viewers, 0);
+        let a = connect(s.port, &s.token).await.unwrap();
+        let b = connect(s.port, &s.token).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(share.status().await.unwrap().viewers, 2);
+        drop(a);
+        drop(b);
+        let mut left = usize::MAX;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            left = share.status().await.unwrap().viewers;
+            if left == 0 {
+                break;
+            }
+        }
+        assert_eq!(left, 0, "leaving viewers are no longer counted");
         share.stop().await;
     }
 }

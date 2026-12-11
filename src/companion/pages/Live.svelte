@@ -9,6 +9,7 @@
   import CarLogo from "../../overlay/CarLogo.svelte";
   import TrackHero from "../../lib/TrackHero.svelte";
   import LapTable from "../components/LapTable.svelte";
+  import EngineerShare from "../components/EngineerShare.svelte";
   import LiveShare from "../components/LiveShare.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Toggle from "../components/Toggle.svelte";
@@ -119,6 +120,7 @@
         </div>
       </section>
       <LiveShare />
+      <EngineerShare />
     </div>
   </div>
 

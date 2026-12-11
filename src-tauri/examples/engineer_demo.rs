@@ -52,7 +52,16 @@ async fn main() {
     if std::env::args().any(|a| a == "--tunnel") {
         println!("Opening a Cloudflare tunnel...");
         match share.open_tunnel(None).await {
-            Ok(s) => println!("Public link:     {}", s.link()),
+            Ok(s) => {
+                println!("Public link:     {}", s.link());
+                let started = Instant::now();
+                let url = s.public_url.clone().unwrap_or_default();
+                if lm_overlay_lib::engineer::tunnel::wait_until_reachable(&url, &s.token).await {
+                    println!("The link works from the internet (after {} s).", started.elapsed().as_secs());
+                } else {
+                    println!("The link didn't answer from the internet yet.");
+                }
+            }
             Err(e) => println!("No tunnel: {e}"),
         }
     }

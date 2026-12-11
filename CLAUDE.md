@@ -82,6 +82,6 @@ Baseline (unchanged code, 2026-12-10):
   - [x] 3.4 lap history: `LapHistory.svelte` (lap list from `/api/laps`, A/B overlay with the companion's `TraceChart` + `align`), picking logic in `src/engineer/laps.ts` (`tests/engineer-laps.test.mjs`), fetch helper `src/engineer/http.ts`
 - [ ] Phase 4: Cloudflare tunnel and Share card
   - [x] 4.1 `engineer/tunnel.rs`: finds cloudflared (PATH, then `Program Files (x86)\cloudflared`, or `MULSANNE_CLOUDFLARED`), runs a quick tunnel, reads the `trycloudflare.com` address, waits for "Registered tunnel connection". A Windows job object ends cloudflared with the app, even on a crash. Tests use the test binary as a stand-in cloudflared. `EngineerShare::open_tunnel`; `EngineerStatus.link()`. Dev hook `MULSANNE_ENGINEER=tunnel`; `engineer_demo -- 7879 --tunnel`. A new address can take ~30 s to resolve, and opening it too early gets cached as "not found"
-  - [ ] 4.2 Share card
+  - [x] 4.2 Share card: `src/companion/components/EngineerShare.svelte` on the Live page (Start/Stop, Copy, Open = local link, viewer count polled every 2 s, errors). Commands `engineer_share_start/stop/status/open`; event `engineer-share-changed`. `start_public` runs server + tunnel or nothing; `wait_until_reachable` checks the link through Cloudflare DNS-over-HTTPS (never this PC's DNS) before `linkReady`. Server counts viewers. Mock: `?engineer`, `?engineer=fail`. Dev hook removed
   - [ ] 4.3 safety and cleanup
 - [ ] Phase 5: real-game checks (5.1, 5.2)

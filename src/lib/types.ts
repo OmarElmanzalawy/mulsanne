@@ -494,6 +494,21 @@ export interface BoardSummary {
 }
 
 /** An open live timing share (`live_share_*` commands, `live-share-changed` event). */
+/** The engineer dashboard share (src-tauri/src/engineer/mod.rs `EngineerStatus`). */
+export interface EngineerStatus {
+  port: number;
+  /** The secret in the link; a new one each start. */
+  token: string;
+  /** The server on this PC, e.g. `http://127.0.0.1:7878`. */
+  localUrl: string;
+  /** The Cloudflare address, e.g. `https://four-random-words.trycloudflare.com`. */
+  publicUrl: string | null;
+  /** The public link was seen working from the internet. */
+  linkReady: boolean;
+  /** People watching right now. */
+  viewers: number;
+}
+
 export interface ShareStatus {
   id: string;
   /** Viewer page, e.g. `https://mulsanne.xyz/live#…`. */

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   BoardSummary,
   DailySchedule,
+  EngineerStatus,
   Filters,
   LapRecord,
   LapTrace,
@@ -55,6 +56,10 @@ export const api = {
   liveShareStop: () => invoke<void>("live_share_stop"),
   liveShareStatus: () => invoke<ShareStatus | null>("live_share_status"),
   liveShareOpen: () => invoke<void>("live_share_open"),
+  engineerShareStart: () => invoke<EngineerStatus>("engineer_share_start"),
+  engineerShareStop: () => invoke<void>("engineer_share_stop"),
+  engineerShareStatus: () => invoke<EngineerStatus | null>("engineer_share_status"),
+  engineerShareOpen: () => invoke<void>("engineer_share_open"),
   leaderboard: (query: {
     track: string;
     carClass: string;

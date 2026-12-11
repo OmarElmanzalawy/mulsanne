@@ -6,6 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::db::{Filters, LapRecord, LapTrace, PersonalBest, SessionSummary, TrackMap, UploadState};
 use crate::engine::PreviewSim;
+use crate::engineer::EngineerStatus;
 use crate::live_share::ShareStatus;
 use crate::results::ResultEntry;
 use crate::model::Snapshot;
@@ -343,6 +344,52 @@ pub fn live_share_open(app: AppHandle, state: State<AppState>) -> CmdResult<()> 
     use tauri_plugin_opener::OpenerExt;
     let status = state.live.status().ok_or("Not sharing")?;
     app.opener().open_url(status.url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Starts the engineer dashboard share: the local server and a Cloudflare
+/// tunnel to it. Returns once the tunnel is up (a few seconds); whether the
+/// link works from the internet follows as an `engineer-share-changed` event.
+#[tauri::command]
+pub async fn engineer_share_start(app: AppHandle, state: State<'_, AppState>) -> CmdResult<EngineerStatus> {
+    // Where cloudflared is, if it isn't installed the usual way.
+    let cloudflared = std::env::var_os("MULSANNE_CLOUDFLARED").map(std::path::PathBuf::from);
+    let status = state
+        .engineer
+        .start_public(crate::engineer::PORT, state.shared.clone(), state.db.clone(), cloudflared)
+        .await?;
+    let _ = app.emit("engineer-share-changed", Some(&status));
+
+    let (handle, url, token) = (app.clone(), status.public_url.clone().unwrap_or_default(), status.token.clone());
+    tauri::async_runtime::spawn(async move {
+        if crate::engineer::tunnel::wait_until_reachable(&url, &token).await {
+            if let Some(ready) = handle.state::<AppState>().engineer.mark_link_ready(&token).await {
+                let _ = handle.emit("engineer-share-changed", Some(ready));
+            }
+        }
+    });
+    Ok(status)
+}
+
+/// Stops the share: open pages show that it ended, and the link stops working.
+#[tauri::command]
+pub async fn engineer_share_stop(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    state.engineer.stop().await;
+    let _ = app.emit("engineer-share-changed", None::<EngineerStatus>);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn engineer_share_status(state: State<'_, AppState>) -> CmdResult<Option<EngineerStatus>> {
+    Ok(state.engineer.status().await)
+}
+
+/// Opens the dashboard in the default browser through this PC, which works
+/// at once (the public address can take a while to reach this PC's DNS).
+#[tauri::command]
+pub async fn engineer_share_open(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let status = state.engineer.status().await.ok_or("Not sharing")?;
+    app.opener().open_url(status.local_link(), None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Queues laps for the online rankings. Returns how many qualified.
