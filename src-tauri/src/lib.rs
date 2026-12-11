@@ -290,17 +290,25 @@ pub fn run() {
             engine::spawn(app.handle().clone(), shared, db);
 
             // Temporary dev hook until the Share card exists (Phase 4.2): a dev build
-            // started with MULSANNE_ENGINEER=1 starts the engineer server at launch.
-            if cfg!(debug_assertions) && std::env::var_os("MULSANNE_ENGINEER").is_some() {
+            // started with MULSANNE_ENGINEER=1 starts the engineer server at launch;
+            // MULSANNE_ENGINEER=tunnel also opens a Cloudflare tunnel to it.
+            if let Some(mode) = std::env::var_os("MULSANNE_ENGINEER").filter(|_| cfg!(debug_assertions)) {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();
-                    match state.engineer.start(engineer::PORT, state.shared.clone(), state.db.clone()).await {
-                        Ok(s) => {
-                            eprintln!("engineer dashboard: {}/#t={}", s.local_url, s.token);
-                            eprintln!("raw stream (debug): {}/raw?t={}", s.local_url, s.token);
+                    let s = match state.engineer.start(engineer::PORT, state.shared.clone(), state.db.clone()).await {
+                        Ok(s) => s,
+                        Err(e) => return eprintln!("engineer server: {e}"),
+                    };
+                    eprintln!("engineer dashboard: {}", s.link());
+                    eprintln!("raw stream (debug): {}/raw?t={}", s.local_url, s.token);
+                    if mode == "tunnel" {
+                        eprintln!("opening a Cloudflare tunnel...");
+                        let cloudflared = std::env::var_os("MULSANNE_CLOUDFLARED").map(std::path::PathBuf::from);
+                        match state.engineer.open_tunnel(cloudflared).await {
+                            Ok(s) => eprintln!("engineer dashboard (public): {}", s.link()),
+                            Err(e) => eprintln!("engineer tunnel: {e}"),
                         }
-                        Err(e) => eprintln!("engineer server: {e}"),
                     }
                 });
             }

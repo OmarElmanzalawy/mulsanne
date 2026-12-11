@@ -13,6 +13,9 @@
 //! Another port, e.g. while the app's own server has 7878:
 //!   cargo run --example engineer_demo -- 7879
 //! (`pnpm dev` only forwards to 7878.)
+//!
+//! With a public link through a Cloudflare tunnel (needs cloudflared):
+//!   cargo run --example engineer_demo -- 7879 --tunnel
 
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -43,9 +46,16 @@ async fn main() {
     std::thread::spawn(move || simulate(&sim_shared, Recorder::new(sim_db, tx)));
 
     let share = EngineerShare::default();
-    let port = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(PORT);
+    let port = std::env::args().skip(1).find_map(|p| p.parse().ok()).unwrap_or(PORT);
     let status = share.start(port, shared, db).await.expect("start the engineer server");
     println!("Engineer page:   {}/#t={}", status.local_url, status.token);
+    if std::env::args().any(|a| a == "--tunnel") {
+        println!("Opening a Cloudflare tunnel...");
+        match share.open_tunnel(None).await {
+            Ok(s) => println!("Public link:     {}", s.link()),
+            Err(e) => println!("No tunnel: {e}"),
+        }
+    }
     println!("With `pnpm dev`: http://localhost:1420/engineer.html#t={}", status.token);
     println!("Stop with Ctrl+C.");
     std::future::pending::<()>().await;

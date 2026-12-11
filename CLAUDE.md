@@ -80,5 +80,8 @@ Baseline (unchanged code, 2026-12-10):
   - [x] 3.2 widget grid: `src/engineer/layout.ts` (sections + option overrides, checked by `tests/engineer-layout.test.mjs`), `Fit.svelte` shrinks wide widgets on phones, units switch in the header (localStorage). `engineer_demo` takes a port argument
   - [x] 3.3 sector board and compare: pure logic in `src/lib/sectors.ts` (`tests/sectors.test.mjs`); `SectorBoard`, `SectorCompare` (+ `SectorChart` SVG trend), `DriverBadge` in `src/engineer/`. `Fit.svelte` clips until measured so phones don't zoom the page out
   - [x] 3.4 lap history: `LapHistory.svelte` (lap list from `/api/laps`, A/B overlay with the companion's `TraceChart` + `align`), picking logic in `src/engineer/laps.ts` (`tests/engineer-laps.test.mjs`), fetch helper `src/engineer/http.ts`
-- [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)
+- [ ] Phase 4: Cloudflare tunnel and Share card
+  - [x] 4.1 `engineer/tunnel.rs`: finds cloudflared (PATH, then `Program Files (x86)\cloudflared`, or `MULSANNE_CLOUDFLARED`), runs a quick tunnel, reads the `trycloudflare.com` address, waits for "Registered tunnel connection". A Windows job object ends cloudflared with the app, even on a crash. Tests use the test binary as a stand-in cloudflared. `EngineerShare::open_tunnel`; `EngineerStatus.link()`. Dev hook `MULSANNE_ENGINEER=tunnel`; `engineer_demo -- 7879 --tunnel`. A new address can take ~30 s to resolve, and opening it too early gets cached as "not found"
+  - [ ] 4.2 Share card
+  - [ ] 4.3 safety and cleanup
 - [ ] Phase 5: real-game checks (5.1, 5.2)

@@ -4,15 +4,17 @@
 //! While a share is on, a small web server listens on this PC only
 //! (`127.0.0.1`), and every request must carry the share's secret token.
 //! Each start makes a new token, so old links stop working. The link reaches
-//! the friend through a Cloudflare quick tunnel (a later phase). This is
+//! the friend through a Cloudflare quick tunnel (`tunnel.rs`). This is
 //! separate from the mulsanne.xyz live share in `live_share.rs`.
 
 mod api;
 mod page;
 mod server;
 pub mod stream;
+pub mod tunnel;
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -35,13 +37,40 @@ pub struct EngineerStatus {
     pub token: String,
     /// The server's address on this PC, without the token.
     pub local_url: String,
+    /// The public tunnel address while there is one, without the token.
+    pub public_url: Option<String>,
+}
+
+impl EngineerStatus {
+    /// The link to send: the public one if the tunnel is up. The token goes
+    /// after `#`, which browsers never send to a server, so it stays out of
+    /// Cloudflare's and any proxy's logs.
+    pub fn link(&self) -> String {
+        format!("{}/#t={}", self.public_url.as_deref().unwrap_or(&self.local_url), self.token)
+    }
+}
+
+struct Running {
+    server: server::Server,
+    status: EngineerStatus,
+    tunnel: Option<tunnel::Tunnel>,
+}
+
+impl Running {
+    async fn stop(self) {
+        if let Some(tunnel) = self.tunnel {
+            // Ending a process waits for it; keep that off the async threads.
+            let _ = tokio::task::spawn_blocking(move || tunnel.stop()).await;
+        }
+        self.server.stop().await;
+    }
 }
 
 /// The running engineer share, if any.
 #[derive(Default)]
 pub struct EngineerShare {
     // An async lock, held across start and stop, so two of them never overlap.
-    running: tokio::sync::Mutex<Option<(server::Server, EngineerStatus)>>,
+    running: tokio::sync::Mutex<Option<Running>>,
 }
 
 impl EngineerShare {
@@ -49,7 +78,7 @@ impl EngineerShare {
     /// It streams what `shared` holds and reads history from `db`.
     pub async fn start(&self, port: u16, shared: Arc<Shared>, db: Arc<Db>) -> Result<EngineerStatus, String> {
         let mut running = self.running.lock().await;
-        if let Some((old, _)) = running.take() {
+        if let Some(old) = running.take() {
             old.stop().await;
         }
         let token = new_token()?;
@@ -58,20 +87,55 @@ impl EngineerShare {
             .await
             .map_err(|e| format!("Couldn't open port {port} for the engineer dashboard: {e}"))?;
         let port = server.addr.port();
-        let status = EngineerStatus { port, token, local_url: format!("http://127.0.0.1:{port}") };
-        *running = Some((server, status.clone()));
+        let status = EngineerStatus { port, token, local_url: format!("http://127.0.0.1:{port}"), public_url: None };
+        *running = Some(Running { server, status: status.clone(), tunnel: None });
         Ok(status)
     }
 
-    /// Stops the server; its token stops working.
+    /// Opens a Cloudflare tunnel to the running server, so the link works
+    /// from anywhere. `cloudflared` is the program's path if the user set
+    /// one; otherwise it is looked for. Takes a few seconds.
+    pub async fn open_tunnel(&self, cloudflared: Option<PathBuf>) -> Result<EngineerStatus, String> {
+        let exe = tunnel::find(cloudflared.as_deref())?;
+        self.open_tunnel_with(move |local_url| tunnel::Tunnel::start(&exe, &local_url)).await
+    }
+
+    async fn open_tunnel_with(
+        &self,
+        start: impl FnOnce(String) -> Result<tunnel::Tunnel, String> + Send + 'static,
+    ) -> Result<EngineerStatus, String> {
+        let mut running = self.running.lock().await;
+        let run = running.as_mut().ok_or("The engineer dashboard isn't running.")?;
+        if let Some(t) = run.tunnel.as_mut() {
+            if t.is_running() {
+                return Ok(run.status.clone());
+            }
+        }
+        let local_url = run.status.local_url.clone();
+        let tunnel = tokio::task::spawn_blocking(move || start(local_url)).await.map_err(|e| e.to_string())??;
+        run.status.public_url = Some(tunnel.url.clone());
+        run.tunnel = Some(tunnel);
+        Ok(run.status.clone())
+    }
+
+    /// Stops the server and the tunnel; the token stops working.
     pub async fn stop(&self) {
-        if let Some((server, _)) = self.running.lock().await.take() {
-            server.stop().await;
+        if let Some(run) = self.running.lock().await.take() {
+            run.stop().await;
         }
     }
 
     pub async fn status(&self) -> Option<EngineerStatus> {
-        self.running.lock().await.as_ref().map(|(_, status)| status.clone())
+        let mut running = self.running.lock().await;
+        let run = running.as_mut()?;
+        // cloudflared may have ended on its own; then the public link is gone.
+        if let Some(t) = run.tunnel.as_mut() {
+            if !t.is_running() {
+                run.tunnel = None;
+                run.status.public_url = None;
+            }
+        }
+        Some(run.status.clone())
     }
 }
 
@@ -150,7 +214,7 @@ mod tests {
     async fn listens_on_this_pc_only() {
         let share = EngineerShare::default();
         let s = share.start(0, shared(), db()).await.unwrap();
-        let addr = share.running.lock().await.as_ref().unwrap().0.addr;
+        let addr = share.running.lock().await.as_ref().unwrap().server.addr;
         assert!(addr.ip().is_loopback(), "{addr}");
         assert_eq!(s.local_url, format!("http://127.0.0.1:{}", s.port));
         share.stop().await;
@@ -459,5 +523,60 @@ mod tests {
         let port = busy.local_addr().unwrap().port();
         let err = EngineerShare::default().start(port, shared(), db()).await.unwrap_err();
         assert!(err.contains(&format!("port {port}")), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_needs_a_running_server() {
+        let share = EngineerShare::default();
+        let err = share.open_tunnel_with(|_| unreachable!()).await.unwrap_err();
+        assert!(err.contains("isn't running"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_tunnel_points_at_the_server_and_stops_with_the_share() {
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db()).await.unwrap();
+        assert_eq!(s.link(), format!("http://127.0.0.1:{}/#t={}", s.port, s.token));
+
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen2 = seen.clone();
+        let with_tunnel = share
+            .open_tunnel_with(move |local| {
+                *seen2.lock().unwrap() = local;
+                tunnel::tests::fake("works")
+            })
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), s.local_url, "the tunnel forwards to this server");
+        let public = "https://therapeutic-carnival-lean-slot.trycloudflare.com";
+        assert_eq!(with_tunnel.public_url.as_deref(), Some(public));
+        assert_eq!(with_tunnel.link(), format!("{public}/#t={}", s.token));
+        assert_eq!(share.status().await, Some(with_tunnel.clone()));
+
+        // Asking again keeps the same tunnel.
+        let again = share.open_tunnel_with(|_| unreachable!()).await.unwrap();
+        assert_eq!(again, with_tunnel);
+
+        let pid = {
+            let running = share.running.lock().await;
+            running.as_ref().unwrap().tunnel.as_ref().unwrap().pid()
+        };
+        share.stop().await;
+        assert!(!tunnel::tests::process_alive(pid), "stopping the share ends cloudflared");
+        assert!(share.status().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_that_dies_drops_the_public_link() {
+        let share = EngineerShare::default();
+        share.start(0, shared(), db()).await.unwrap();
+        share.open_tunnel_with(|_| tunnel::tests::fake("works")).await.unwrap();
+        {
+            let mut running = share.running.lock().await;
+            running.as_mut().unwrap().tunnel.as_mut().unwrap().kill_for_test();
+        }
+        let status = share.status().await.unwrap();
+        assert_eq!(status.public_url, None);
+        share.stop().await;
     }
 }
