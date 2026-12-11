@@ -40,11 +40,13 @@ fn router(ctx: Ctx) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ws", get(ws))
-        // Temporary (Phase 2.2): prints the stream, until the real page exists.
+        // A debug view of the raw stream.
         .route("/raw", get(|| async { Html(RAW_PAGE) }))
         .merge(super::api::routes())
-        // Applies to every path, unknown ones included, so nothing answers without the token.
-        .layer(middleware::from_fn_with_state(ctx.clone(), require_token))
+        // Everything above is data and needs the token.
+        .route_layer(middleware::from_fn_with_state(ctx.clone(), require_token))
+        // Anything else is the page and its files, which don't (see page.rs).
+        .fallback(super::page::serve)
         .with_state(ctx)
 }
 

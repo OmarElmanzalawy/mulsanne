@@ -13,10 +13,23 @@ const demoAlias = process.env.VITE_DEMO
     ]
   : [];
 
+// The engineer server (src-tauri/src/engineer/). In `pnpm dev`, the engineer page at
+// http://localhost:1420/engineer.html#t=<token> reaches it through these forwards.
+const engineer = "http://127.0.0.1:7878";
+
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [svelte(), tailwindcss()],
   resolve: { alias: demoAlias },
+  build: {
+    rolldownOptions: {
+      // The app's windows, and the engineer page the app serves to viewers.
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        engineer: fileURLToPath(new URL("./engineer.html", import.meta.url)),
+      },
+    },
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
@@ -34,6 +47,11 @@ export default defineConfig({
           port: 1421,
         }
       : undefined,
+    proxy: {
+      "/ws": { target: engineer, ws: true },
+      "/api": engineer,
+      "/health": engineer,
+    },
     watch: {
       // 3. tell vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],

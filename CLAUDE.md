@@ -48,6 +48,7 @@ Two-way pit calls are out of scope for now.
 | Type check | `pnpm check` (1 existing a11y warning in `Companion.svelte` is expected) |
 | Run the app | `pnpm tauri dev` |
 | Installer | `pnpm tauri build` |
+| Engineer page with demo data (no app) | `pnpm build`, then in `src-tauri`: `cargo run --example engineer_demo` |
 
 Environment: Windows 11, PowerShell. Tools: Node 26, pnpm 12, Rust stable MSVC, cloudflared, Visual Studio with the C++ workload. If a tool isn't found right after an install, reload PATH: `$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')`.
 
@@ -74,6 +75,10 @@ Baseline (unchanged code, 2026-12-10):
   - [x] 2.1 axum server in `src-tauri/src/engineer/` (127.0.0.1:7878, fresh token per start, `?t=` or 401, `/health`); `EngineerShare` in `AppState`. Temporary dev hook: dev build + env `MULSANNE_ENGINEER=1` starts it and prints the URL
   - [x] 2.2 `/ws` streams built in `engineer/stream.rs`: `fast` (15/s, `player` + `timing`) and `slow` (2/s, session, field, strategy, `sectors` with new laps per viewer). Car/lap lists are tables `{fields, rows}`. Stopping closes open streams (close code 4000). Temporary `/raw` page shows the stream
   - [x] 2.3 `engineer/api.rs`: `/api/sectors` (full history), `/api/track-map` (current track), `/api/laps` (your laps, this track + car), `/api/laps/{id}/trace`. DB reads via `spawn_blocking`
-- [ ] Phase 3: engineer web page (3.1–3.4)
+- [ ] Phase 3: engineer web page
+  - [x] 3.1 `engineer.html` + `src/engineer/` (`merge.ts` pure logic tested in `tests/engineer-merge.test.mjs`; `stream.svelte.ts` connection/status; `bridge.ts` answers widget Tauri calls via `mockIPC`). Served at `/` by `engineer/page.rs` (rust-embed of `../dist`, no token: token is in `#t=`). Vite forwards `/ws` `/api` `/health` in `pnpm dev`. `cargo run --example engineer_demo` serves it with demo data, no app needed
+  - [ ] 3.2 widget grid
+  - [ ] 3.3 sector board and compare
+  - [ ] 3.4 lap history
 - [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)
 - [ ] Phase 5: real-game checks (5.1, 5.2)

@@ -8,6 +8,7 @@
 //! separate from the mulsanne.xyz live share in `live_share.rs`.
 
 mod api;
+mod page;
 mod server;
 pub mod stream;
 
@@ -138,7 +139,7 @@ mod tests {
         assert_eq!(get(s.port, "/health?t=wrong").await.unwrap().0, 401, "wrong token");
         let almost = format!("{}x", &token[..token.len() - 1]);
         assert_eq!(get(s.port, &format!("/health?t={almost}")).await.unwrap().0, 401, "one character off");
-        assert_eq!(get(s.port, "/nothing-here").await.unwrap().0, 401, "unknown path, no token");
+        assert_eq!(get(s.port, "/nothing-here").await.unwrap().0, 404, "unknown path");
 
         let (code, body) = get(s.port, &format!("/health?t={token}")).await.unwrap();
         assert_eq!((code, body.as_str()), (200, "ok"));
@@ -418,6 +419,36 @@ mod tests {
         for path in ["/api/sectors", "/api/track-map", "/api/laps", "/api/laps/1/trace"] {
             assert_eq!(get(s.port, path).await.unwrap().0, 401, "{path} without a token");
             assert_eq!(get(s.port, &format!("{path}?t=wrong")).await.unwrap().0, 401, "{path} with a wrong token");
+        }
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn serves_the_page_without_the_token() {
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db()).await.unwrap();
+        let (code, body) = get(s.port, "/").await.unwrap();
+        if page::built() {
+            assert_eq!(code, 200);
+            assert!(body.contains("Mulsanne Engineer"), "{body}");
+            // Its script and styles load without the token too.
+            let script = body.split("src=\"").nth(1).and_then(|r| r.split('"').next()).unwrap();
+            assert!(script.starts_with("/assets/"), "{script}");
+            assert_eq!(get(s.port, script).await.unwrap().0, 200, "{script}");
+        } else {
+            // Not built yet (a fresh checkout before `pnpm build`): says what to do.
+            assert_eq!(code, 404);
+            assert!(body.contains("pnpm build"), "{body}");
+        }
+        share.stop().await;
+    }
+
+    #[tokio::test]
+    async fn serves_nothing_else_from_the_build() {
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db()).await.unwrap();
+        for path in ["/index.html", "/../Cargo.toml", "/assets/../index.html", "/%2e%2e/Cargo.toml", "/nope.js"] {
+            assert_eq!(get(s.port, path).await.unwrap().0, 404, "{path}");
         }
         share.stop().await;
     }

@@ -43,6 +43,8 @@ getrandom = "0.3"
 tokio = { version = "1", features = ["sync", "time", "macros", "net", "rt", "io-util"] }
 # The engineer dashboard's web server (src/engineer/), on the same tokio runtime.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "json"] }
+# Packs the built engineer page (../dist) into the app. Debug builds read it from disk instead.
+rust-embed = { version = "8", features = ["mime-guess"] }
 
 [dev-dependencies]
 # A WebSocket client for the engineer server's tests (the same version axum uses).

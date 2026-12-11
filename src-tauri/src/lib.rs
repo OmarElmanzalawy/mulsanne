@@ -3,7 +3,7 @@ mod commands;
 mod damage;
 pub mod db;
 pub mod demo;
-mod engine;
+pub mod engine;
 pub mod engineer;
 pub mod live_share;
 #[cfg(target_os = "linux")]
@@ -296,7 +296,10 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();
                     match state.engineer.start(engineer::PORT, state.shared.clone(), state.db.clone()).await {
-                        Ok(s) => eprintln!("engineer server: {}/raw?t={}", s.local_url, s.token),
+                        Ok(s) => {
+                            eprintln!("engineer dashboard: {}/#t={}", s.local_url, s.token);
+                            eprintln!("raw stream (debug): {}/raw?t={}", s.local_url, s.token);
+                        }
                         Err(e) => eprintln!("engineer server: {e}"),
                     }
                 });
