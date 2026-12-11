@@ -26,6 +26,11 @@ use crate::engine::Shared;
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// Close code a viewer gets when the share stops (4000–4999 are free for apps to use).
 pub(crate) const CLOSE_SHARE_ENDED: u16 = 4000;
+/// Close code a viewer gets when the dashboard already has `MAX_VIEWERS`.
+pub(crate) const CLOSE_FULL: u16 = 4001;
+/// Most people watching at once. It keeps the upload from the driver's PC
+/// small (each viewer is about 60 KB/s) and limits what a leaked link can do.
+pub(crate) const MAX_VIEWERS: usize = 5;
 
 /// What every request handler can see.
 #[derive(Clone)]
@@ -43,9 +48,11 @@ pub(super) struct Ctx {
 struct Watching(Arc<AtomicUsize>);
 
 impl Watching {
-    fn new(viewers: &Arc<AtomicUsize>) -> Self {
-        viewers.fetch_add(1, Ordering::Relaxed);
-        Watching(viewers.clone())
+    /// Takes one of `max` places, or `None` when all are taken. Checking and
+    /// taking happen as one step, so two people can't get the last place.
+    fn join(viewers: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        viewers.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < max).then_some(n + 1)).ok()?;
+        Some(Watching(viewers.clone()))
     }
 }
 
@@ -74,10 +81,34 @@ async fn health() -> &'static str {
 }
 
 async fn ws(State(ctx): State<Ctx>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| async move {
-        let _watching = Watching::new(&ctx.viewers);
+    upgrade.on_upgrade(move |mut socket| async move {
+        let Some(_watching) = Watching::join(&ctx.viewers, MAX_VIEWERS) else {
+            close(&mut socket, CLOSE_FULL, &format!("This dashboard already has {MAX_VIEWERS} viewers.")).await;
+            return;
+        };
         stream_to(socket, ctx.shared, ctx.stopping).await
     })
+}
+
+/// How long to wait for a viewer to answer a close.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Closes a viewer's stream with `code` and waits for their browser to
+/// answer. Hanging up at once can lose the close on the way through
+/// Cloudflare, and the page would then see a dropped connection instead.
+async fn close(socket: &mut WebSocket, code: u16, reason: &str) {
+    let frame = CloseFrame { code, reason: reason.into() };
+    if socket.send(Message::Close(Some(frame))).await.is_err() {
+        return;
+    }
+    let answered = async {
+        while let Some(Ok(msg)) = socket.recv().await {
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(CLOSE_WAIT, answered).await;
 }
 
 /// Sends one viewer fast and slow messages until they leave or the share stops.
@@ -94,8 +125,7 @@ async fn stream_to(mut socket: WebSocket, shared: Arc<Shared>, mut stopping: wat
             biased;
             // An open stream outlives the server that accepted it, so it watches for the stop itself.
             _ = stopping.changed() => {
-                let frame = CloseFrame { code: CLOSE_SHARE_ENDED, reason: "The share has ended.".into() };
-                let _ = socket.send(Message::Close(Some(frame))).await;
+                close(&mut socket, CLOSE_SHARE_ENDED, "The share has ended.").await;
                 return;
             }
             _ = slow.tick() => Some(slow_message(&shared, &mut cursor)),

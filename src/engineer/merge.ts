@@ -146,6 +146,12 @@ export function tokenFrom(hash: string, search: string): string | null {
 
 /** Close code the server sends when the share stops (`CLOSE_SHARE_ENDED` in server.rs). */
 export const CLOSE_SHARE_ENDED = 4000;
+/** Close code the server sends when it already has its most viewers (`CLOSE_FULL` in server.rs). */
+export const CLOSE_FULL = 4001;
+/** Most viewers at once (`MAX_VIEWERS` in server.rs), for the message. */
+export const MAX_VIEWERS = 5;
+/** While the dashboard is full, look for a free place this often. */
+export const FULL_RETRY_MS = 15_000;
 
 const EMPTY_TIMING: Timing = {
   currentLapTime: 0,

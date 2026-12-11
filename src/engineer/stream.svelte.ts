@@ -6,9 +6,11 @@ import type { LiveSource } from "../lib/live.svelte";
 import type { Snapshot } from "../lib/types";
 import {
   addSectors,
+  CLOSE_FULL,
   CLOSE_SHARE_ENDED,
   emptyHistory,
   fieldOf,
+  FULL_RETRY_MS,
   retryDelay,
   snapshotOf,
   type FastMessage,
@@ -23,8 +25,9 @@ import {
  * - `reconnecting`: lost the app (closed, PC offline); retrying
  * - `ended`: the share was stopped; a new link is needed
  * - `denied`: the app is there but this link's token isn't valid
+ * - `full`: the dashboard has its most viewers; retrying slowly
  */
-export type LinkStatus = "connecting" | "live" | "reconnecting" | "ended" | "denied";
+export type LinkStatus = "connecting" | "live" | "reconnecting" | "ended" | "denied" | "full";
 
 /** No message for this long means the connection is dead even if it hasn't closed. */
 const STALE_MS = 5_000;
@@ -107,6 +110,11 @@ export class EngineerStream implements LiveSource {
     if (this.#stopped) return;
     if (code === CLOSE_SHARE_ENDED) {
       this.status = "ended";
+      return;
+    }
+    if (code === CLOSE_FULL) {
+      this.status = "full";
+      this.#retry = setTimeout(() => this.#connect(), FULL_RETRY_MS);
       return;
     }
     // A refused token and a missing app both close the socket the same way; ask.

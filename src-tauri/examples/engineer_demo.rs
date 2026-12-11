@@ -16,6 +16,7 @@
 //!
 //! With a public link through a Cloudflare tunnel (needs cloudflared):
 //!   cargo run --example engineer_demo -- 7879 --tunnel
+//! Add `--stop-after 60` to stop sharing after 60 s, as the Stop button does.
 
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -46,7 +47,7 @@ async fn main() {
     std::thread::spawn(move || simulate(&sim_shared, Recorder::new(sim_db, tx)));
 
     let share = EngineerShare::default();
-    let port = std::env::args().skip(1).find_map(|p| p.parse().ok()).unwrap_or(PORT);
+    let port = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(PORT);
     let status = share.start(port, shared, db).await.expect("start the engineer server");
     println!("Engineer page:   {}/#t={}", status.local_url, status.token);
     if std::env::args().any(|a| a == "--tunnel") {
@@ -67,6 +68,14 @@ async fn main() {
     }
     println!("With `pnpm dev`: http://localhost:1420/engineer.html#t={}", status.token);
     println!("Stop with Ctrl+C.");
+    // `--stop-after 60` stops sharing after 60 s, as the Stop button does,
+    // for checking what viewers see.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(secs) = args.iter().position(|a| a == "--stop-after").and_then(|i| args.get(i + 1)?.parse().ok()) {
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        share.stop().await;
+        println!("Stopped sharing.");
+    }
     std::future::pending::<()>().await;
 }
 

@@ -11,6 +11,7 @@
   import { SECTIONS, widgetOptions } from "./layout";
   import SectorBoard from "./SectorBoard.svelte";
   import SectorCompare from "./SectorCompare.svelte";
+  import { FULL_RETRY_MS, MAX_VIEWERS } from "./merge";
   import { EngineerStream, type LinkStatus } from "./stream.svelte";
 
   let { token }: { token: string | null } = $props();
@@ -62,6 +63,7 @@
     reconnecting: { label: "Reconnecting", tone: "bg-amber-500 animate-pulse" },
     ended: { label: "Share ended", tone: "bg-neutral-500" },
     denied: { label: "Link not valid", tone: "bg-red-500" },
+    full: { label: "Full", tone: "bg-amber-500" },
     nolink: { label: "No link", tone: "bg-red-500" },
   };
 
@@ -70,6 +72,7 @@
     denied: "This link is no longer valid. Ask the driver for the current one.",
     ended: "The driver stopped sharing. Ask for a new link when they share again.",
     reconnecting: "Lost the connection to the driver's PC. Trying again…",
+    full: `This dashboard already has ${MAX_VIEWERS} viewers, the most it allows. Trying again every ${FULL_RETRY_MS / 1000} seconds…`,
   };
 
   const options = (id: string) => widgetOptions(id, WIDGETS.find((w) => w.id === id)?.optionDefaults);

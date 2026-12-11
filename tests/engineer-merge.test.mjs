@@ -102,3 +102,13 @@ test("the token comes from the link's # part, or ?t=", () => {
   assert.equal(tokenFrom("", ""), null);
   assert.equal(tokenFrom("#t=", ""), null);
 });
+
+test("close codes and the viewer cap match the server", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { CLOSE_FULL, CLOSE_SHARE_ENDED, MAX_VIEWERS } = await import("../src/engineer/merge.ts");
+  const rust = await readFile(new URL("../src-tauri/src/engineer/server.rs", import.meta.url), "utf8");
+  const constant = (name) => Number(rust.match(new RegExp(`const ${name}: \\w+ = (\\d+);`))?.[1]);
+  assert.equal(CLOSE_SHARE_ENDED, constant("CLOSE_SHARE_ENDED"));
+  assert.equal(CLOSE_FULL, constant("CLOSE_FULL"));
+  assert.equal(MAX_VIEWERS, constant("MAX_VIEWERS"));
+});

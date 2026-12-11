@@ -343,6 +343,13 @@ pub fn run() {
             commands::engineer_share_open,
             commands::car_liveries,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Tell anyone watching the engineer dashboard that the share
+                // ended, rather than leaving their page trying to reconnect.
+                tauri::async_runtime::block_on(app.state::<AppState>().engineer.stop());
+            }
+        });
 }

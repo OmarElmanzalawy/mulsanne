@@ -65,13 +65,20 @@ struct Running {
     tunnel: Option<tunnel::Tunnel>,
 }
 
+/// After telling viewers the share ended, how long to keep the tunnel open
+/// so that message reaches viewers who come through Cloudflare.
+const FAREWELL: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl Running {
     async fn stop(self) {
+        // The server first: it tells every viewer the share ended…
+        self.server.stop().await;
+        // …then the tunnel, once that has had time to get through it.
         if let Some(tunnel) = self.tunnel {
+            tokio::time::sleep(FAREWELL).await;
             // Ending a process waits for it; keep that off the async threads.
             let _ = tokio::task::spawn_blocking(move || tunnel.stop()).await;
         }
-        self.server.stop().await;
     }
 }
 
@@ -671,6 +678,51 @@ mod tests {
         assert!(share.status().await.unwrap().link_ready);
         share.stop().await;
         assert!(share.mark_link_ready(&new.token).await.is_none(), "nothing to mark once stopped");
+    }
+
+    /// Waits for the server to send a close frame and returns its code.
+    async fn close_code(ws: &mut Client) -> Option<u16> {
+        let wait = async {
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Close(frame) = msg {
+                    return frame.map(|f| u16::from(f.code));
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(3), wait).await.ok().flatten()
+    }
+
+    #[tokio::test]
+    async fn refuses_viewers_past_the_cap() {
+        let share = EngineerShare::default();
+        let s = share.start(0, shared(), db()).await.unwrap();
+        let mut watching = Vec::new();
+        for _ in 0..server::MAX_VIEWERS {
+            watching.push(connect(s.port, &s.token).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(share.status().await.unwrap().viewers, server::MAX_VIEWERS);
+
+        let mut extra = connect(s.port, &s.token).await.unwrap();
+        assert_eq!(close_code(&mut extra).await, Some(server::CLOSE_FULL), "one too many is told it's full");
+        assert_eq!(share.status().await.unwrap().viewers, server::MAX_VIEWERS, "and isn't counted");
+
+        // When someone leaves, the place is free again.
+        drop(watching.pop());
+        let mut freed = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if share.status().await.unwrap().viewers < server::MAX_VIEWERS {
+                freed = true;
+                break;
+            }
+        }
+        assert!(freed);
+        let mut next = connect(s.port, &s.token).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(3), next.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(got, Message::Text(_)), "the next viewer gets data: {got:?}");
+        share.stop().await;
     }
 
     #[tokio::test]
