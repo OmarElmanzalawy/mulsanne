@@ -2,11 +2,14 @@
   import { onMount } from "svelte";
   import Logo from "../lib/Logo.svelte";
   import { WIDGETS, type Units } from "../lib/config.svelte";
-  import { clock, sessionLabel } from "../lib/format";
+  import { classOrder, clock, sessionLabel } from "../lib/format";
   import { provideLive } from "../lib/live.svelte";
+  import { board, defaultRival } from "../lib/sectors";
   import { COMPONENTS } from "../overlay/widgets";
   import Fit from "./Fit.svelte";
   import { SECTIONS, widgetOptions } from "./layout";
+  import SectorBoard from "./SectorBoard.svelte";
+  import SectorCompare from "./SectorCompare.svelte";
   import { EngineerStream, type LinkStatus } from "./stream.svelte";
 
   let { token }: { token: string | null } = $props();
@@ -23,6 +26,14 @@
 
   const snap = $derived(stream?.snap ?? null);
   const status = $derived<LinkStatus | "nolink">(stream?.status ?? "nolink");
+
+  // Sector board and compare. The rival is the car ahead in your class until the viewer picks one.
+  const classes = $derived(snap ? board(snap.vehicles, stream?.sectors.cars ?? [], classOrder) : []);
+  const you = $derived(snap?.vehicles.find((v) => v.isPlayer)?.id ?? null);
+  let picked = $state<number | null>(null);
+  const rival = $derived(
+    picked != null && snap?.vehicles.some((v) => v.id === picked) ? picked : snap && you != null ? defaultRival(snap.vehicles, you) : null,
+  );
 
   // Each viewer picks their own units; remembered in this browser only.
   const UNITS_KEY = "mulsanne-engineer-units";
@@ -107,7 +118,7 @@
         Le Mans Ultimate isn't running on the driver's PC right now.
       </p>
     {/if}
-    {#each SECTIONS as section (section.title)}
+    {#each SECTIONS as section, i (section.title)}
       <section class="flex flex-col gap-2">
         <h2 class="text-xs font-semibold tracking-wider text-muted uppercase">{section.title}</h2>
         <div class="flex flex-wrap items-start gap-3">
@@ -119,6 +130,20 @@
           {/each}
         </div>
       </section>
+      {#if i === 0}
+        <section class="flex flex-col gap-2">
+          <h2 class="text-xs font-semibold tracking-wider text-muted uppercase">Sectors</h2>
+          <SectorCompare
+            {classes}
+            vehicles={snap.vehicles}
+            laps={stream?.sectors.laps ?? []}
+            {you}
+            {rival}
+            onselect={(id) => (picked = id)}
+          />
+          <SectorBoard {classes} selected={rival} onselect={(id) => (picked = id === you ? null : id)} />
+        </section>
+      {/if}
     {/each}
   {/if}
 </div>

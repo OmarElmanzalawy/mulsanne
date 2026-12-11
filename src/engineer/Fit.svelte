@@ -26,7 +26,9 @@
   });
 </script>
 
-<div bind:this={outer} class="max-w-full min-w-0">
+<!-- Clipped, so a widget never sticks out before its first measurement: a phone
+     browser seeing a too-wide page on load zooms the whole page out. -->
+<div bind:this={outer} class="max-w-full min-w-0 overflow-hidden">
   <div bind:this={inner} class="w-max" style:zoom>
     {@render children()}
   </div>
