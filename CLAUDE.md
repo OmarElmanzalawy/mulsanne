@@ -75,10 +75,10 @@ Baseline (unchanged code, 2026-12-10):
   - [x] 2.1 axum server in `src-tauri/src/engineer/` (127.0.0.1:7878, fresh token per start, `?t=` or 401, `/health`); `EngineerShare` in `AppState`. Temporary dev hook: dev build + env `MULSANNE_ENGINEER=1` starts it and prints the URL
   - [x] 2.2 `/ws` streams built in `engineer/stream.rs`: `fast` (15/s, `player` + `timing`) and `slow` (2/s, session, field, strategy, `sectors` with new laps per viewer). Car/lap lists are tables `{fields, rows}`. Stopping closes open streams (close code 4000). Temporary `/raw` page shows the stream
   - [x] 2.3 `engineer/api.rs`: `/api/sectors` (full history), `/api/track-map` (current track), `/api/laps` (your laps, this track + car), `/api/laps/{id}/trace`. DB reads via `spawn_blocking`
-- [ ] Phase 3: engineer web page
+- [x] Phase 3: engineer web page
   - [x] 3.1 `engineer.html` + `src/engineer/` (`merge.ts` pure logic tested in `tests/engineer-merge.test.mjs`; `stream.svelte.ts` connection/status; `bridge.ts` answers widget Tauri calls via `mockIPC`). Served at `/` by `engineer/page.rs` (rust-embed of `../dist`, no token: token is in `#t=`). Vite forwards `/ws` `/api` `/health` in `pnpm dev`. `cargo run --example engineer_demo` serves it with demo data, no app needed
   - [x] 3.2 widget grid: `src/engineer/layout.ts` (sections + option overrides, checked by `tests/engineer-layout.test.mjs`), `Fit.svelte` shrinks wide widgets on phones, units switch in the header (localStorage). `engineer_demo` takes a port argument
   - [x] 3.3 sector board and compare: pure logic in `src/lib/sectors.ts` (`tests/sectors.test.mjs`); `SectorBoard`, `SectorCompare` (+ `SectorChart` SVG trend), `DriverBadge` in `src/engineer/`. `Fit.svelte` clips until measured so phones don't zoom the page out
-  - [ ] 3.4 lap history
+  - [x] 3.4 lap history: `LapHistory.svelte` (lap list from `/api/laps`, A/B overlay with the companion's `TraceChart` + `align`), picking logic in `src/engineer/laps.ts` (`tests/engineer-laps.test.mjs`), fetch helper `src/engineer/http.ts`
 - [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)
 - [ ] Phase 5: real-game checks (5.1, 5.2)

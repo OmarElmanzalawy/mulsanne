@@ -7,6 +7,7 @@
   import { board, defaultRival } from "../lib/sectors";
   import { COMPONENTS } from "../overlay/widgets";
   import Fit from "./Fit.svelte";
+  import LapHistory from "./LapHistory.svelte";
   import { SECTIONS, widgetOptions } from "./layout";
   import SectorBoard from "./SectorBoard.svelte";
   import SectorCompare from "./SectorCompare.svelte";
@@ -29,7 +30,8 @@
 
   // Sector board and compare. The rival is the car ahead in your class until the viewer picks one.
   const classes = $derived(snap ? board(snap.vehicles, stream?.sectors.cars ?? [], classOrder) : []);
-  const you = $derived(snap?.vehicles.find((v) => v.isPlayer)?.id ?? null);
+  const yourCar = $derived(snap?.vehicles.find((v) => v.isPlayer) ?? null);
+  const you = $derived(yourCar?.id ?? null);
   let picked = $state<number | null>(null);
   const rival = $derived(
     picked != null && snap?.vehicles.some((v) => v.id === picked) ? picked : snap && you != null ? defaultRival(snap.vehicles, you) : null,
@@ -145,5 +147,11 @@
         </section>
       {/if}
     {/each}
+    {#if token}
+      <section class="flex flex-col gap-2">
+        <h2 class="text-xs font-semibold tracking-wider text-muted uppercase">Your laps</h2>
+        <LapHistory {token} {units} track={snap.session.track} lapsDone={yourCar?.totalLaps ?? null} />
+      </section>
+    {/if}
   {/if}
 </div>
