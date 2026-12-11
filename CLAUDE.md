@@ -77,7 +77,7 @@ Baseline (unchanged code, 2026-12-10):
   - [x] 2.3 `engineer/api.rs`: `/api/sectors` (full history), `/api/track-map` (current track), `/api/laps` (your laps, this track + car), `/api/laps/{id}/trace`. DB reads via `spawn_blocking`
 - [ ] Phase 3: engineer web page
   - [x] 3.1 `engineer.html` + `src/engineer/` (`merge.ts` pure logic tested in `tests/engineer-merge.test.mjs`; `stream.svelte.ts` connection/status; `bridge.ts` answers widget Tauri calls via `mockIPC`). Served at `/` by `engineer/page.rs` (rust-embed of `../dist`, no token: token is in `#t=`). Vite forwards `/ws` `/api` `/health` in `pnpm dev`. `cargo run --example engineer_demo` serves it with demo data, no app needed
-  - [ ] 3.2 widget grid
+  - [x] 3.2 widget grid: `src/engineer/layout.ts` (sections + option overrides, checked by `tests/engineer-layout.test.mjs`), `Fit.svelte` shrinks wide widgets on phones, units switch in the header (localStorage). `engineer_demo` takes a port argument
   - [ ] 3.3 sector board and compare
   - [ ] 3.4 lap history
 - [ ] Phase 4: Cloudflare tunnel and Share card (4.1–4.3)

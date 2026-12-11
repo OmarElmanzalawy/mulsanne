@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Logo from "../lib/Logo.svelte";
-  import { WIDGETS } from "../lib/config.svelte";
-  import { clock, lapTime, sessionLabel } from "../lib/format";
+  import { WIDGETS, type Units } from "../lib/config.svelte";
+  import { clock, sessionLabel } from "../lib/format";
   import { provideLive } from "../lib/live.svelte";
-  import TrackMap from "../overlay/widgets/TrackMap.svelte";
+  import { COMPONENTS } from "../overlay/widgets";
+  import Fit from "./Fit.svelte";
+  import { SECTIONS, widgetOptions } from "./layout";
   import { EngineerStream, type LinkStatus } from "./stream.svelte";
 
   let { token }: { token: string | null } = $props();
@@ -12,7 +14,7 @@
   // One connection for the page's lifetime; the token comes from the link.
   // svelte-ignore state_referenced_locally
   const stream = token ? new EngineerStream(token) : null;
-  // Widgets below read this stream instead of the app's own data.
+  // The widgets below read this stream instead of the app's own data.
   if (stream) provideLive(stream);
   onMount(() => {
     stream?.start();
@@ -21,7 +23,25 @@
 
   const snap = $derived(stream?.snap ?? null);
   const status = $derived<LinkStatus | "nolink">(stream?.status ?? "nolink");
-  const me = $derived(snap?.vehicles.find((v) => v.isPlayer) ?? null);
+
+  // Each viewer picks their own units; remembered in this browser only.
+  const UNITS_KEY = "mulsanne-engineer-units";
+  let units = $state<Units>(readUnits());
+  function readUnits(): Units {
+    try {
+      return localStorage.getItem(UNITS_KEY) === "imperial" ? "imperial" : "metric";
+    } catch {
+      return "metric";
+    }
+  }
+  function setUnits(next: Units) {
+    units = next;
+    try {
+      localStorage.setItem(UNITS_KEY, next);
+    } catch {
+      // Private window or storage blocked: the choice lasts until reload.
+    }
+  }
 
   const STATUS: Record<LinkStatus | "nolink", { label: string; tone: string }> = {
     connecting: { label: "Connecting", tone: "bg-amber-500" },
@@ -39,10 +59,10 @@
     reconnecting: "Lost the connection to the driver's PC. Trying again…",
   };
 
-  const widgetOpts = (id: string) => WIDGETS.find((w) => w.id === id)?.optionDefaults ?? {};
+  const options = (id: string) => widgetOptions(id, WIDGETS.find((w) => w.id === id)?.optionDefaults);
 </script>
 
-<div class="mx-auto flex min-h-full max-w-6xl flex-col gap-4 p-4">
+<div class="mx-auto flex min-h-full max-w-[1600px] flex-col gap-4 p-3 sm:p-4">
   <header class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-line pb-3">
     <div class="flex items-center gap-3">
       <Logo size={22} />
@@ -60,9 +80,20 @@
         {/if}
       </div>
     {/if}
-    <div class="ml-auto flex items-center gap-2 text-sm" data-status={status}>
-      <span class="size-2.5 rounded-full {STATUS[status].tone}"></span>
-      <span>{STATUS[status].label}</span>
+    <div class="ml-auto flex items-center gap-4 text-sm">
+      <div class="flex overflow-hidden rounded border border-line text-xs" role="group" aria-label="Units">
+        {#each [["metric", "Metric"], ["imperial", "Imperial"]] as [value, label] (value)}
+          <button
+            class="px-2 py-1 {units === value ? 'bg-surface-3 text-fg' : 'text-muted hover:text-soft'}"
+            aria-pressed={units === value}
+            onclick={() => setUnits(value as Units)}>{label}</button
+          >
+        {/each}
+      </div>
+      <div class="flex items-center gap-2" data-status={status}>
+        <span class="size-2.5 rounded-full {STATUS[status].tone}"></span>
+        <span>{STATUS[status].label}</span>
+      </div>
     </div>
   </header>
 
@@ -76,17 +107,18 @@
         Le Mans Ultimate isn't running on the driver's PC right now.
       </p>
     {/if}
-    <!-- Phase 3.2 replaces this with the full widget grid. -->
-    <section class="grid gap-4 sm:grid-cols-[auto_1fr]">
-      <TrackMap opts={widgetOpts("trackmap")} units="metric" edit={false} />
-      <dl class="grid grid-cols-2 content-start gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
-        <div><dt class="text-muted">Position</dt><dd class="text-lg tabular-nums">{me ? `P${me.place}` : "–"}</dd></div>
-        <div><dt class="text-muted">Lap</dt><dd class="text-lg tabular-nums">{snap.player?.lapNumber ?? "–"}</dd></div>
-        <div><dt class="text-muted">Speed</dt><dd class="text-lg tabular-nums">{snap.player ? `${Math.round(snap.player.speed * 3.6)} km/h` : "–"}</dd></div>
-        <div><dt class="text-muted">Last lap</dt><dd class="text-lg tabular-nums">{lapTime(snap.timing.lastLapTime)}</dd></div>
-        <div><dt class="text-muted">Cars</dt><dd class="text-lg tabular-nums">{snap.vehicles.length}</dd></div>
-        <div><dt class="text-muted">Laps in sector history</dt><dd class="text-lg tabular-nums">{stream?.sectors.laps.length ?? 0}</dd></div>
-      </dl>
-    </section>
+    {#each SECTIONS as section (section.title)}
+      <section class="flex flex-col gap-2">
+        <h2 class="text-xs font-semibold tracking-wider text-muted uppercase">{section.title}</h2>
+        <div class="flex flex-wrap items-start gap-3">
+          {#each section.widgets as id (id)}
+            {@const Widget = COMPONENTS[id]}
+            <Fit>
+              <Widget opts={options(id)} {units} edit={false} />
+            </Fit>
+          {/each}
+        </div>
+      </section>
+    {/each}
   {/if}
 </div>
