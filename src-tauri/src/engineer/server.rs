@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
@@ -52,6 +52,7 @@ impl Watching {
     /// taking happen as one step, so two people can't get the last place.
     fn join(viewers: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
         viewers.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < max).then_some(n + 1)).ok()?;
+        crate::perf::STREAM.joined();
         Some(Watching(viewers.clone()))
     }
 }
@@ -59,6 +60,7 @@ impl Watching {
 impl Drop for Watching {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
+        crate::perf::STREAM.left();
     }
 }
 
@@ -128,8 +130,8 @@ async fn stream_to(mut socket: WebSocket, shared: Arc<Shared>, mut stopping: wat
                 close(&mut socket, CLOSE_SHARE_ENDED, "The share has ended.").await;
                 return;
             }
-            _ = slow.tick() => Some(slow_message(&shared, &mut cursor)),
-            _ = fast.tick() => fast_message(&shared, &mut last_fast),
+            _ = slow.tick() => timed(|| Some(slow_message(&shared, &mut cursor))),
+            _ = fast.tick() => timed(|| fast_message(&shared, &mut last_fast)),
             incoming = socket.recv() => match incoming {
                 // The page sends nothing; anything else means it left.
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Text(_) | Message::Binary(_))) => None,
@@ -142,6 +144,16 @@ async fn stream_to(mut socket: WebSocket, shared: Arc<Shared>, mut stopping: wat
             }
         }
     }
+}
+
+/// Builds a message, counting its time and size for the performance log.
+fn timed(build: impl FnOnce() -> Option<String>) -> Option<String> {
+    let start = Instant::now();
+    let msg = build();
+    if let Some(text) = &msg {
+        crate::perf::STREAM.message(start.elapsed(), text.len());
+    }
+    msg
 }
 
 fn slow_message(shared: &Shared, cursor: &mut Cursor) -> String {

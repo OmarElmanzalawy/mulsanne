@@ -49,6 +49,7 @@ Two-way pit calls are out of scope for now.
 | Run the app | `pnpm tauri dev` |
 | Installer | `pnpm tauri build` |
 | Engineer page with demo data (no app) | `pnpm build`, then in `src-tauri`: `cargo run --example engineer_demo` |
+| Performance log | set `MULSANNE_PERF` to a file path (or `1` for `perf.csv` in the data folder) before starting the app; `src-tauri/src/perf.rs` |
 
 Environment: Windows 11, PowerShell. Tools: Node 26, pnpm 12, Rust stable MSVC, cloudflared, Visual Studio with the C++ workload. If a tool isn't found right after an install, reload PATH: `$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')`.
 
@@ -85,3 +86,5 @@ Baseline (unchanged code, 2026-12-10):
   - [x] 4.2 Share card: `src/companion/components/EngineerShare.svelte` on the Live page (Start/Stop, Copy, Open = local link, viewer count polled every 2 s, errors). Commands `engineer_share_start/stop/status/open`; event `engineer-share-changed`. `start_public` runs server + tunnel or nothing; `wait_until_reachable` checks the link through Cloudflare DNS-over-HTTPS (never this PC's DNS) before `linkReady`. Server counts viewers. Mock: `?engineer`, `?engineer=fail`. Dev hook removed
   - [x] 4.3 safety and cleanup: `MAX_VIEWERS` 5 (sixth gets close 4001, page shows Full and retries every 15 s); closes wait for the viewer's reply so codes survive Cloudflare; stop ends the server before the tunnel (+0.5 s); `RunEvent::Exit` stops the share. `engineer_demo --stop-after N`. `tests/engineer-merge.test.mjs` checks the page's close codes and cap against `server.rs`
 - [ ] Phase 5: real-game checks (5.1, 5.2)
+  - 5.1 in progress. `field_probe` prints every car's driver fields and sectors (raw and as the page splits them). Offline AI all report `control` 1, `steamId` 0
+  - Race lag: `perf.rs` log (loop steps, stream, own CPU/memory, one row per 5 s) plus `typeperf`. Release build: the app's own process ~1% CPU; its WebView2 windows ~22%, because the hidden HUD kept running

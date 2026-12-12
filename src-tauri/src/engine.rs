@@ -15,6 +15,7 @@ use crate::db::{self, Db, NewLap};
 use crate::demo::DemoSim;
 use crate::lmu::{self, layout, penalties::PenaltyTracker, shm::{self, LmuSharedMemory}};
 use crate::model::Snapshot;
+use crate::perf::{PerfLog, Stage};
 use crate::recorder::Recorder;
 use crate::results::{RaceResults, ResultsTracker};
 use crate::sectors::SectorTracker;
@@ -65,7 +66,8 @@ struct LapRecorded {
     track: String,
 }
 
-pub fn spawn(app: AppHandle, shared: Arc<Shared>, db: Arc<Db>) {
+/// `perf`: where to write the performance log (`perf.rs`), if it's on.
+pub fn spawn(app: AppHandle, shared: Arc<Shared>, db: Arc<Db>, perf: Option<PathBuf>) {
     crate::damage::spawn(shared.clone());
     let (tx, rx) = mpsc::channel::<NewLap>();
     {
@@ -95,7 +97,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>, db: Arc<Db>) {
     }
     thread::Builder::new()
         .name("telemetry".into())
-        .spawn(move || run_loop(app, shared, Recorder::new(db, tx), results_tx))
+        .spawn(move || run_loop(app, shared, Recorder::new(db, tx), results_tx, perf))
         .expect("spawn telemetry loop");
 }
 
@@ -193,7 +195,30 @@ fn run_focus_watch(app: AppHandle, shared: Arc<Shared>) {
     }
 }
 
-fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results_tx: mpsc::Sender<RaceResults>) {
+/// Times one step for the performance log, when it's on.
+fn mark(perf: &mut Option<PerfLog>, stage: Stage, since: &mut Instant) {
+    if let Some(log) = perf {
+        log.stage(stage, since);
+    }
+}
+
+fn run_loop(
+    app: AppHandle,
+    shared: Arc<Shared>,
+    mut recorder: Recorder,
+    results_tx: mpsc::Sender<RaceResults>,
+    perf: Option<PathBuf>,
+) {
+    let mut perf = perf.and_then(|path| match PerfLog::create(&path) {
+        Ok(log) => {
+            eprintln!("performance log: {}", path.display());
+            Some(log)
+        }
+        Err(e) => {
+            eprintln!("performance log {}: {e}", path.display());
+            None
+        }
+    });
     let mut results = ResultsTracker::default();
     let mut buf = vec![0u8; layout::TOTAL_SIZE];
     let mut shm: Option<LmuSharedMemory> = None;
@@ -207,6 +232,7 @@ fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results
     let mut frame = 0u64;
 
     loop {
+        let mut t = Instant::now();
         if shared.reload_reference.swap(false, Ordering::AcqRel) {
             recorder.invalidate_reference();
         }
@@ -218,10 +244,13 @@ fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results
         let mut snap = if shared.demo.load(Ordering::Acquire) {
             shm = None;
             thread::sleep(Duration::from_millis(16));
+            mark(&mut perf, Stage::Wait, &mut t);
             let now = Instant::now();
             let dt = (now - last_tick).as_secs_f64().min(0.1);
             last_tick = now;
-            demo.get_or_insert_with(DemoSim::new).step(dt)
+            let s = demo.get_or_insert_with(DemoSim::new).step(dt);
+            mark(&mut perf, Stage::Parse, &mut t);
+            s
         } else {
             demo = None;
             if shm.is_none() && Instant::now() >= next_open {
@@ -232,11 +261,15 @@ fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results
             match &shm {
                 None => {
                     thread::sleep(Duration::from_millis(250));
+                    mark(&mut perf, Stage::Wait, &mut t);
                     Snapshot::default()
                 }
                 Some(mem) => {
                     let got_frame = mem.wait_for_frame(250);
-                    if !mem.copy_into(&mut buf) {
+                    mark(&mut perf, Stage::Wait, &mut t);
+                    let copied = mem.copy_into(&mut buf);
+                    mark(&mut perf, Stage::Read, &mut t);
+                    if !copied {
                         // A truncated or removed mirror may never produce another
                         // complete frame. Still check liveness so we can reconnect.
                         if !mem.game_alive(&buf) {
@@ -254,6 +287,7 @@ fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results
                         }
                         let mut s = lmu::parse(&buf);
                         penalties.update(&mut s, hwnd);
+                        mark(&mut perf, Stage::Parse, &mut t);
                         let key = (s.session.current_et, s.player.as_ref().map_or(0.0, |p| p.elapsed_time));
                         if key != last_key {
                             last_key = key;
@@ -276,14 +310,17 @@ fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results
         }
         snap.frame = frame;
         recorder.update(&mut snap);
+        mark(&mut perf, Stage::Recorder, &mut t);
         // Every frame, not only emitted ones, so no lap is missed.
         if let Ok(mut sectors) = shared.sectors.write() {
             sectors.update(&snap);
         }
+        mark(&mut perf, Stage::Sectors, &mut t);
         // Demo data is never a race, so only game sessions end up here.
         if let Some(r) = results.update(&snap, recorder.session()) {
             let _ = results_tx.send(r);
         }
+        mark(&mut perf, Stage::Results, &mut t);
 
         let hz = shared.emit_hz.load(Ordering::Relaxed).clamp(1, 120);
         if last_emit.elapsed() >= Duration::from_secs_f64(1.0 / hz as f64) {
@@ -291,6 +328,18 @@ fn run_loop(app: AppHandle, shared: Arc<Shared>, mut recorder: Recorder, results
             let _ = app.emit("snapshot", &snap);
             if let Ok(mut latest) = shared.latest.write() {
                 *latest = snap;
+            }
+            mark(&mut perf, Stage::Emit, &mut t);
+            if let Some(log) = &mut perf {
+                log.emitted();
+            }
+        }
+        if let Some(log) = &mut perf {
+            log.frame_done();
+            if log.due() {
+                let windows = app.webview_windows().len();
+                let latest = shared.latest.read().unwrap_or_else(|e| e.into_inner());
+                log.write(&latest, windows);
             }
         }
     }

@@ -13,6 +13,7 @@ mod wayland;
 pub mod lmu;
 pub mod model;
 pub mod online;
+pub mod perf;
 pub mod recorder;
 pub mod results;
 #[cfg(test)]
@@ -229,6 +230,7 @@ pub fn run() {
             }
             std::fs::create_dir_all(&data_dir)?;
             std::fs::create_dir_all(&config_dir)?;
+            let perf = perf::path_from(std::env::var(perf::ENV).ok().as_deref(), &data_dir);
 
             let db = Arc::new(db::Db::open(&data_dir.join("laps.db")).map_err(|e| format!("database: {e}"))?);
             let shared = Arc::new(engine::Shared::new());
@@ -287,7 +289,7 @@ pub fn run() {
                 shortcut("visibilityShortcut").as_deref(),
             );
 
-            engine::spawn(app.handle().clone(), shared, db);
+            engine::spawn(app.handle().clone(), shared, db, perf);
 
             online::spawn_uploader(app.handle().clone(), uploads);
             Ok(())
