@@ -1,4 +1,5 @@
-import { listen } from "@tauri-apps/api/event";
+import { listen, type Options } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getContext, setContext } from "svelte";
 import { api } from "./api";
 import type { Snapshot, Status } from "./types";
@@ -31,12 +32,29 @@ export function useLive(): LiveSource {
 
 let started = false;
 
+/**
+ * Listens for snapshots as this window, so the app can leave out windows that
+ * aren't showing (a switched-off overlay, a minimised companion; `emit_snapshot`
+ * in engine.rs). Without Tauri's window info (tests) it listens to everything.
+ */
+function thisWindow(): Options | undefined {
+  try {
+    return { target: { kind: "WebviewWindow", label: getCurrentWebviewWindow().label } };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function startLive() {
   if (started) return;
   started = true;
-  await listen<Snapshot>("snapshot", (e) => {
-    live.snap = e.payload;
-  });
+  await listen<Snapshot>(
+    "snapshot",
+    (e) => {
+      live.snap = e.payload;
+    },
+    thisWindow(),
+  );
   await listen<boolean>("edit-mode", (e) => {
     live.status = { ...live.status, editMode: e.payload };
   });

@@ -23,7 +23,9 @@
   // with the game in the background.
   const hideUnfocused = $derived(config.value.general.hideUnfocused || live.status.waylandOverlay);
   const focusOk = $derived(!hideUnfocused || live.status.gameFocused || live.status.demo);
-  const show = $derived(config.loaded && (edit || (trackOk && focusOk)));
+  // "Show overlay" off means really off: no widgets running behind the hidden
+  // window. The app stops sending it data too (engine.rs `Audience`).
+  const show = $derived(config.loaded && (edit || (live.status.overlayVisible && trackOk && focusOk)));
 </script>
 
 <SoftwareRepaint active={show} />

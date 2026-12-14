@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
 use crate::db::{self, Db, NewLap};
 use crate::demo::DemoSim;
@@ -36,6 +36,8 @@ pub struct Shared {
     pub game_window: AtomicU64,
     /// Whether the game window currently has keyboard focus.
     pub game_focused: AtomicBool,
+    /// Whether the companion window is open on screen (not minimised or hidden).
+    pub companion_shown: AtomicBool,
 }
 
 impl Shared {
@@ -50,6 +52,7 @@ impl Shared {
             game_dir: RwLock::new(None),
             game_window: AtomicU64::new(0),
             game_focused: AtomicBool::new(false),
+            companion_shown: AtomicBool::new(true),
         }
     }
 }
@@ -191,8 +194,64 @@ fn run_focus_watch(app: AppHandle, shared: Arc<Shared>) {
         if shared.game_focused.swap(focused, Ordering::AcqRel) != focused {
             let _ = app.emit("game-focused", focused);
         }
+        if let Some(main) = app.get_webview_window(COMPANION) {
+            let shown = main.is_visible().unwrap_or(true) && !main.is_minimized().unwrap_or(false);
+            shared.companion_shown.store(shown, Ordering::Release);
+        }
         thread::sleep(Duration::from_millis(200));
     }
+}
+
+const OVERLAY: &str = "overlay";
+const COMPANION: &str = "main";
+
+/// What decides which windows get live data.
+#[derive(Debug, Clone, Copy)]
+struct Audience {
+    /// "Show overlay" is on.
+    overlay_on: bool,
+    /// The layout editor shows the overlay even when it's switched off.
+    editing: bool,
+    companion_shown: bool,
+}
+
+impl Audience {
+    fn read(app: &AppHandle, shared: &Shared) -> Self {
+        let state = app.try_state::<AppState>();
+        Self {
+            overlay_on: state.as_ref().is_none_or(|s| s.overlay_visible.load(Ordering::Acquire)),
+            editing: state.as_ref().is_some_and(|s| s.edit_mode.load(Ordering::Acquire)),
+            companion_shown: shared.companion_shown.load(Ordering::Acquire),
+        }
+    }
+
+    /// Whether the window with this label should get snapshots. A window
+    /// nobody can see doesn't need them: each one is ~25 KB of JSON that the
+    /// window parses and redraws its widgets for, 25 times a second.
+    fn wants(self, label: &str) -> bool {
+        match label {
+            OVERLAY => self.overlay_on || self.editing,
+            COMPANION => self.companion_shown,
+            _ => true,
+        }
+    }
+}
+
+/// Sends the snapshot to the windows that want it. Returns how many did.
+/// The pages listen per window (`startLive`), so a filtered emit reaches only those.
+fn emit_snapshot(app: &AppHandle, audience: Audience, snap: &Snapshot) -> usize {
+    let windows = app.webview_windows();
+    let sent = windows.keys().filter(|label| audience.wants(label)).count();
+    if sent > 0 {
+        let _ = app.emit_filter("snapshot", snap, |target| match target {
+            EventTarget::WebviewWindow { label }
+            | EventTarget::Webview { label }
+            | EventTarget::Window { label }
+            | EventTarget::AnyLabel { label } => audience.wants(label),
+            _ => true,
+        });
+    }
+    sent
 }
 
 /// Times one step for the performance log, when it's on.
@@ -230,6 +289,7 @@ fn run_loop(
     let mut last_change = Instant::now();
     let mut last_key = (f64::NAN, f64::NAN);
     let mut frame = 0u64;
+    let mut windows_sent = 0;
 
     loop {
         let mut t = Instant::now();
@@ -325,7 +385,7 @@ fn run_loop(
         let hz = shared.emit_hz.load(Ordering::Relaxed).clamp(1, 120);
         if last_emit.elapsed() >= Duration::from_secs_f64(1.0 / hz as f64) {
             last_emit = Instant::now();
-            let _ = app.emit("snapshot", &snap);
+            windows_sent = emit_snapshot(&app, Audience::read(&app, &shared), &snap);
             if let Ok(mut latest) = shared.latest.write() {
                 *latest = snap;
             }
@@ -337,9 +397,8 @@ fn run_loop(
         if let Some(log) = &mut perf {
             log.frame_done();
             if log.due() {
-                let windows = app.webview_windows().len();
                 let latest = shared.latest.read().unwrap_or_else(|e| e.into_inner());
-                log.write(&latest, windows);
+                log.write(&latest, windows_sent);
             }
         }
     }
@@ -411,5 +470,26 @@ mod tests {
         assert!(snap.timing.last_lap_time > 0.0);
         assert!(snap.strategy.fuel_per_lap > 0.0);
         assert!(db.list_sessions(None, None, 10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_windows_on_screen_get_live_data() {
+        let all = Audience { overlay_on: true, editing: false, companion_shown: true };
+        assert!(all.wants(OVERLAY) && all.wants(COMPANION));
+
+        // "Show overlay" off: the HUD gets nothing, the companion still does.
+        let off = Audience { overlay_on: false, ..all };
+        assert!(!off.wants(OVERLAY));
+        assert!(off.wants(COMPANION));
+        // The layout editor shows the HUD anyway, so it needs data.
+        assert!(Audience { editing: true, ..off }.wants(OVERLAY));
+
+        // Minimised companion: nothing for it, the HUD keeps getting data.
+        let minimised = Audience { companion_shown: false, ..all };
+        assert!(!minimised.wants(COMPANION));
+        assert!(minimised.wants(OVERLAY));
+
+        // Windows this doesn't know about keep getting everything.
+        assert!(Audience { overlay_on: false, editing: false, companion_shown: false }.wants("other"));
     }
 }

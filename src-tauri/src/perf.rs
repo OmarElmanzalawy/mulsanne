@@ -197,7 +197,7 @@ impl PerfLog {
         self.window_start.elapsed() >= EVERY
     }
 
-    /// Writes a row and starts the next count. `windows` is how many app windows get the snapshot.
+    /// Writes a row and starts the next count. `windows` is how many app windows got the last snapshot.
     pub fn write(&mut self, snap: &Snapshot, windows: usize) {
         let now = Instant::now();
         let span = now - self.window_start;
@@ -233,7 +233,7 @@ impl PerfLog {
 
 fn header() -> String {
     let mut cols: Vec<String> = [
-        "clock", "uptime_s", "source", "session", "cars", "frames_per_s", "emits_per_s", "windows", "snapshot_kb",
+        "clock", "uptime_s", "source", "session", "cars", "frames_per_s", "emits_per_s", "windows_sent", "snapshot_kb",
     ]
     .iter()
     .map(|s| s.to_string())
